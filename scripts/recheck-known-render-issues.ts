@@ -107,6 +107,12 @@ export const TRACKED_COMPANIES: TrackedCompany[] = [
     note: 'Same Sandpack-stub protection as wallkind above — see that note.',
   },
   {
+    label: 'baking-app (i-want-a-baking-app)',
+    chatId: 'Wh_zT11GXvWlKlDMCuwzT',
+    issueRef: '#2252',
+    note: 'RecipeDetail.tsx ends mid-JSX with no return/export — same truncated-component shape as wallkind/Hexlock above. Confirmed selfHealed:true (stubTruncatedFiles() repairs it before Sandpack sees it), not a live crash.',
+  },
+  {
     label: 'driftly',
     chatId: '94PwzN2gZ_8H9CovLRI9_',
     issueRef: '#2151, #2221',
