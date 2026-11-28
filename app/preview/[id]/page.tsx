@@ -31,6 +31,25 @@
  * bundler had resolved. A 15s watchdog (SandpackPreview's timeoutMs/
  * onTimeout) falls back to the flattened-code iframe if Sandpack hasn't
  * finished by then.
+ *
+ * #1561/#1574's own fix only ever covered app/build/[slug]/page.tsx
+ * (StandalonePreviewFrame) and components/build/artifacts/Preview.tsx —
+ * THIS page, the other standalone Sandpack renderer (linked from
+ * app/showcase for every non-seed company's "view preview" link), was never
+ * updated to match and still called `<SandpackPreview files={files} .../>`
+ * with no dbToken/dbOrigin/chatId. Same root cause #1561/#1574 already
+ * documented: a Sandpack iframe is a different origin from
+ * builder.ainative.studio, so the generated app's relative `/api/db/*`
+ * calls either 404 outright or (per app/api/db/[table]/route.ts's
+ * no-token-at-all fallback) silently land in the shared/legacy ZeroDB
+ * project instead of this company's own — invisible to the founder's real
+ * dashboard, exactly the class of bug #844/#1574 closed elsewhere. This
+ * page has no server boundary to mint the token from (a plain client
+ * component keyed only by the `id` route param, no slug) — the same
+ * constraint Preview.tsx had, and the same fix shape: mint client-side via
+ * GET /api/build/sandpack-token, which (unlike Preview.tsx's call) is given
+ * ONLY chatId here — that route resolves the owning company's slug from
+ * chatId alone for exactly this caller (see its own doc comment).
  */
 
 import { useEffect, useState } from 'react'
@@ -70,6 +89,23 @@ export default function PreviewPage() {
 
   const useSandpack = checkedFiles && shouldUseSandpack(files) && !sandpackTimedOut
 
+  // This page has no server boundary (plain client component, no slug — see
+  // this file's own doc comment), so mint the Sandpack dbToken client-side,
+  // chatId-only, the same way components/build/artifacts/Preview.tsx mints
+  // its own (#1574) once it has a server-resolvable slug. Only fires once
+  // Sandpack is actually going to render — no point minting a token the
+  // flattened-iframe fallback path never uses.
+  const [sandpackDbToken, setSandpackDbToken] = useState('')
+  useEffect(() => {
+    if (!useSandpack || !id) return
+    let cancelled = false
+    fetch(`/api/build/sandpack-token?chatId=${encodeURIComponent(id)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (!cancelled && d?.dbToken) setSandpackDbToken(String(d.dbToken)) })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [useSandpack, id])
+
   return (
     <div className="min-h-screen bg-gray-100 p-4">
       <div className="max-w-7xl mx-auto">
@@ -80,7 +116,14 @@ export default function PreviewPage() {
 
         <div className="bg-white rounded-lg shadow-lg overflow-hidden" style={{ height: '80vh' }}>
           {useSandpack && files ? (
-            <SandpackPreview files={files} timeoutMs={15000} onTimeout={() => setSandpackTimedOut(true)} />
+            <SandpackPreview
+              files={files}
+              timeoutMs={15000}
+              onTimeout={() => setSandpackTimedOut(true)}
+              dbToken={sandpackDbToken}
+              dbOrigin={typeof window !== 'undefined' ? window.location.origin : undefined}
+              chatId={id}
+            />
           ) : (
             <iframe
               src={`/api/preview/${id}`}
