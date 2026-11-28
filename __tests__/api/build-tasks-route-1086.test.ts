@@ -202,6 +202,61 @@ describe('GET /api/build/tasks — completionKind/completedBreakdown (#2115)', (
   })
 })
 
+describe('GET /api/build/tasks — staleDecomposedTaskIds (#2238)', () => {
+  beforeEach(() => {
+    h.auth.mockReset().mockResolvedValue({ user: { email: 'founderA@x.com' } })
+    h.listTasksForCompany.mockReset().mockResolvedValue([])
+    h.isEnrolled.mockReset().mockResolvedValue(false)
+    h.getLastRun.mockReset().mockResolvedValue(null)
+    h.resolveApp.mockReset().mockResolvedValue(null)
+  })
+
+  it('flags a decomposed parent whose children sat untouched for 2+ days (the shiphive shape)', async () => {
+    h.listTasksForCompany.mockResolvedValue([
+      mkTask({
+        id: 'parent-1',
+        stage: 'completed',
+        output: 'Split into 2 smaller sub-task(s): child-1, child-2.',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      }),
+      mkTask({ id: 'child-1', stage: 'todo', parentTaskId: 'parent-1', createdAt: '2026-01-01T00:00:00Z' }),
+      mkTask({ id: 'child-2', stage: 'todo', parentTaskId: 'parent-1', createdAt: '2026-01-01T00:00:00Z' }),
+    ])
+    const res = await GET(getReq('http://x/api/build/tasks?companyId=acme'))
+    const json = await res.json()
+    expect(json.staleDecomposedTaskIds).toEqual(['parent-1'])
+  })
+
+  it('does not flag a decomposed parent whose child already shipped', async () => {
+    h.listTasksForCompany.mockResolvedValue([
+      mkTask({
+        id: 'parent-1',
+        stage: 'completed',
+        output: 'Split into 1 smaller sub-task(s): child-1.',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      }),
+      mkTask({
+        id: 'child-1',
+        stage: 'completed',
+        output: 'Shipped the real fix.',
+        parentTaskId: 'parent-1',
+      }),
+    ])
+    const res = await GET(getReq('http://x/api/build/tasks?companyId=acme'))
+    const json = await res.json()
+    expect(json.staleDecomposedTaskIds).toEqual([])
+  })
+
+  it('never 500s and still returns an empty list when the company-wide read fails', async () => {
+    h.listTasksForCompany.mockRejectedValue(new Error('zerodb down'))
+    const res = await GET(getReq('http://x/api/build/tasks?companyId=acme'))
+    const json = await res.json()
+    expect(json.staleDecomposedTaskIds).toEqual([])
+  })
+})
+
 describe('POST /api/build/tasks (#1086 regression — writes stay owner-scoped)', () => {
   beforeEach(() => {
     h.auth.mockReset().mockResolvedValue({ user: { email: 'founderA@x.com' } })
