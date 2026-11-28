@@ -145,4 +145,33 @@ describe('loadChatHistory', () => {
     const history = await loadChatHistory('chat-real')
     expect(history).toBeNull()
   })
+
+  // #2245 — kept in sync with loadGeneration()'s own query limit (raised
+  // 100 → 500) so this sibling function reading the same table/filter
+  // doesn't drift back into the asymmetry #2138 already fixed once.
+  it('queries with the same row limit (500) loadGeneration uses for this table', async () => {
+    fetchMock.mockResolvedValueOnce(okResponse({ data: [] }))
+    await loadChatHistory('chat-limit-check')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [, init] = fetchMock.mock.calls[0]
+    const sentBody = JSON.parse(init.body)
+    expect(sentBody.limit).toBe(500)
+  })
+
+  it('warns when the fetched row count exactly equals the query limit (possible truncation, #2245)', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const rows = Array.from({ length: 500 }, (_, i) => ({
+      row_data: {
+        chat_id: 'chat-at-limit',
+        created_at: `2026-11-${String((i % 28) + 1).padStart(2, '0')}T00:00:00.000Z`,
+        prompt: 'x',
+        generated_code: 'y',
+      },
+    }))
+    fetchMock.mockResolvedValueOnce(okResponse({ data: rows }))
+    await loadChatHistory('chat-at-limit')
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('chat-at-limit'))
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('#2245'))
+    warnSpy.mockRestore()
+  })
 })
