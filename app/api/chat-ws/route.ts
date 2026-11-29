@@ -23,7 +23,7 @@ import { selectModelForComplexity, modelSelectionReport } from '@/lib/build/mode
 import { recallPastPerformance, storeGenerationMemory, relateEntityToPrimitives } from '@/lib/agent/zeromemory'
 import { resolveAppByChatId } from '@/lib/build/app-registry'
 import { chatScopeKey } from '@/lib/build/chat-store'
-import { createTask } from '@/lib/build/task-store'
+import { createTask, listTasks } from '@/lib/build/task-store'
 import { openIssueForNewTask } from '@/lib/build/task-resolver'
 import { buildVerifyPrompt, buildVerifyAgentOptions } from '@/lib/agent/verify-loop'
 import { getWorktreeTestFailure, clearWorktreeTestResult } from '@/lib/agent/test-runner'
@@ -2466,11 +2466,32 @@ OUTPUT: Generate 150-300 lines of COMPLETE, WORKING, INTERACTIVE code. Visually 
             // affect the response already served to the founder.
             if (!obFinal.ok && chatId) {
               resolveAppByChatId(chatId)
-                .then((app) => {
+                .then(async (app) => {
                   if (!app?.slug) return null
                   const scopeKey = chatScopeKey(app.ownerEmail || 'guest:anon', app.slug)
+                  const title = `Fix generation compliance gap: ${obFinal.reasons[0] || 'obedience-gate check failed'}`
+                  // Unlike every other createTask() call site for this exact
+                  // "Fix generation compliance gap: ..." title shape
+                  // (obedience-backfill.ts, metadata-backfill.ts — both guard
+                  // with their own hasOpenTaskForReason()), this one runs on
+                  // EVERY chat turn whose generation fails the same
+                  // obedience-gate check, not once per backfill sweep — a
+                  // founder iterating on their site across several turns with
+                  // the same unresolved gap got one brand new, identical
+                  // backlog row (and a duplicate Gitea issue via
+                  // openIssueForNewTask below) per turn, with no idempotency
+                  // check at all (task-store.ts's own doc comment on
+                  // listTasksForCompany() notes exactly this duplicate-row
+                  // shape live on a real company, "axiom"). Re-check for an
+                  // already-open task with this exact title first, same
+                  // idempotency shape those backfill sweeps already use.
+                  const existing = await listTasks(scopeKey).catch(() => [])
+                  const alreadyOpen = existing.some(
+                    (t) => t.title === title && t.stage !== 'completed' && t.stage !== 'rejected' && t.stage !== 'failed',
+                  )
+                  if (alreadyOpen) return null
                   return createTask(scopeKey, {
-                    title: `Fix generation compliance gap: ${obFinal.reasons[0] || 'obedience-gate check failed'}`,
+                    title,
                     detail: obFinal.reasons.join('\n'),
                     stage: 'todo',
                     source: 'cody',
