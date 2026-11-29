@@ -19,7 +19,14 @@
  * `GET /api/generation/{chatId}/files` (a public endpoint).
  */
 
-import { findMissingLocalImports, findTruncatedFiles } from './completeness-gate'
+import {
+  findMissingLocalImports,
+  findTruncatedFiles,
+  findUndeclaredJsxComponents,
+  findMissingDefaultExports,
+  findMissingReactHookImports,
+  findShadcnComponentsImportedFromLucide,
+} from './completeness-gate'
 import { validateJavaScriptCode } from '../code-validator'
 import { buildSandpackFiles } from '../sandpack/build-files'
 import { getBuiltinFiles } from '../sandpack/setup'
@@ -76,6 +83,25 @@ export interface RenderHealthResult {
   hasFilesMap: boolean
   missingImports: string[]
   truncatedFiles: string[]
+  /**
+   * #2261 follow-up — the other 3 of completeness-gate.ts's 6 real
+   * detectors (`findUndeclaredJsxComponents`, `findMissingDefaultExports`,
+   * `findMissingReactHookImports`, `findShadcnComponentsImportedFromLucide`)
+   * were never run here, only `findMissingLocalImports`/`findTruncatedFiles`
+   * — a bare JSX-undeclared/hook-import/shadcn-from-lucide defect with no
+   * accompanying missing-import or truncated-file hit read as a false
+   * `clean`/no-raw-defect verdict (validateJavaScriptCode's general check
+   * happens to catch SOME but not all of these symptoms, confirmed for
+   * #2261's own 41-company sweep: its 9 `findMissingDefaultExports`/
+   * `findMissingReactHookImports`/`findShadcnComponentsImportedFromLucide`
+   * hits weren't independently re-derivable from validationError alone).
+   * Added so `clean`/`hadRawDefect` below reflect the full 6-detector set
+   * #2261 itself used, not a narrower 2-detector-plus-validator subset.
+   */
+  undeclaredJsx: string[]
+  missingDefaultExports: string[]
+  missingReactHookImports: string[]
+  shadcnFromLucide: string[]
   /** validateJavaScriptCode()'s error (duplicate decl / unresolved component / object-as-child / undefined reference / fatal parse), or null when clean. */
   validationError: string | null
   /**
@@ -117,6 +143,11 @@ export interface RenderHealthResult {
    */
   builtMissingImports: string[]
   builtTruncatedFiles: string[]
+  /** Self-heal-aware re-runs of the 4 additional detectors above — same fail-open-to-raw philosophy as builtMissingImports/builtTruncatedFiles. */
+  builtUndeclaredJsx: string[]
+  builtMissingDefaultExports: string[]
+  builtMissingReactHookImports: string[]
+  builtShadcnFromLucide: string[]
   confirmedRenderBreaking: boolean
   selfHealed: boolean
   /**
@@ -154,11 +185,19 @@ export function checkRenderHealth(files: Record<string, string> | undefined): Re
       hasFilesMap: false,
       missingImports: [],
       truncatedFiles: [],
+      undeclaredJsx: [],
+      missingDefaultExports: [],
+      missingReactHookImports: [],
+      shadcnFromLucide: [],
       validationError: null,
       builtValidationError: null,
       clean: false,
       builtMissingImports: [],
       builtTruncatedFiles: [],
+      builtUndeclaredJsx: [],
+      builtMissingDefaultExports: [],
+      builtMissingReactHookImports: [],
+      builtShadcnFromLucide: [],
       confirmedRenderBreaking: false,
       selfHealed: false,
       singleFileFlowUncovered: false,
@@ -172,10 +211,22 @@ export function checkRenderHealth(files: Record<string, string> | undefined): Re
   const truncatedFiles = findTruncatedFiles(files)
 
   const blob = buildFileMarkerBlob(files)
+  const undeclaredJsx = findUndeclaredJsxComponents(blob, files)
+  const missingDefaultExports = findMissingDefaultExports(files)
+  const missingReactHookImports = findMissingReactHookImports(blob, files)
+  const shadcnFromLucide = findShadcnComponentsImportedFromLucide(files)
+
   const validation = validateJavaScriptCode(blob, { importsStripped: false, lenient: true })
   const validationError = validation.valid ? null : validation.error || 'invalid'
 
-  const clean = missingImports.length === 0 && truncatedFiles.length === 0 && validation.valid
+  const clean =
+    missingImports.length === 0 &&
+    truncatedFiles.length === 0 &&
+    undeclaredJsx.length === 0 &&
+    missingDefaultExports.length === 0 &&
+    missingReactHookImports.length === 0 &&
+    shadcnFromLucide.length === 0 &&
+    validation.valid
 
   // #2198: re-run the same two raw detectors against what actually reaches
   // a visitor's browser (self-healed), not the raw persisted files, so a
@@ -186,6 +237,10 @@ export function checkRenderHealth(files: Record<string, string> | undefined): Re
   // finding, not something this re-check should hide a crash behind.
   let builtMissingImports = missingImports
   let builtTruncatedFiles = truncatedFiles
+  let builtUndeclaredJsx = undeclaredJsx
+  let builtMissingDefaultExports = missingDefaultExports
+  let builtMissingReactHookImports = missingReactHookImports
+  let builtShadcnFromLucide = shadcnFromLucide
   // #2220: starts as the raw validationError (same fail-open fallback as
   // builtMissingImports/builtTruncatedFiles above) — if the self-heal
   // pipeline throws before this gets overwritten below, a raw validation
@@ -202,14 +257,44 @@ export function checkRenderHealth(files: Record<string, string> | undefined): Re
       Object.entries(built).filter(([path]) => !builtinPaths.has(path)),
     )
     const builtBlob = buildFileMarkerBlob(builtCompanyFiles)
+    builtUndeclaredJsx = findUndeclaredJsxComponents(builtBlob, builtCompanyFiles)
+    builtMissingDefaultExports = findMissingDefaultExports(builtCompanyFiles)
+    builtMissingReactHookImports = findMissingReactHookImports(builtBlob, builtCompanyFiles)
+    builtShadcnFromLucide = findShadcnComponentsImportedFromLucide(builtCompanyFiles)
     const builtValidation = validateJavaScriptCode(builtBlob, { importsStripped: false, lenient: true })
     builtValidationError = builtValidation.valid ? null : builtValidation.error || 'invalid'
   } catch {
-    // leave builtMissingImports/builtTruncatedFiles/builtValidationError at
-    // their raw fallbacks set above the try block
+    // leave built* fields at their raw fallbacks set above the try block
   }
 
-  const hadRawDefect = missingImports.length > 0 || truncatedFiles.length > 0 || validationError !== null
+  const hadRawDefect =
+    missingImports.length > 0 ||
+    truncatedFiles.length > 0 ||
+    undeclaredJsx.length > 0 ||
+    missingDefaultExports.length > 0 ||
+    missingReactHookImports.length > 0 ||
+    shadcnFromLucide.length > 0 ||
+    validationError !== null
+  // survivesSelfHeal deliberately does NOT fold in
+  // builtUndeclaredJsx/builtMissingDefaultExports/builtMissingReactHookImports/
+  // builtShadcnFromLucide directly, unlike builtMissingImports/
+  // builtTruncatedFiles. Confirmed live (lumenware-tagline company,
+  // 2026-11-29): all 4 of those raw detectors are purely import-shape
+  // checks — none of them confirm the flagged binding is ever actually
+  // RENDERED as JSX. A real company had `CardHeader`/`CardTitle`/
+  // `CardDescription`/`CardFooter` imported from `lucide-react` in `App.tsx`
+  // but genuinely never used as a JSX tag anywhere in that file — dead,
+  // harmless imports (an unused `undefined` binding never throws; it only
+  // crashes if actually rendered). `buildSandpackFiles()`'s own detach/
+  // re-import safety nets deliberately only touch a name when it matches
+  // `<Name[\s/>]` for exactly this reason (see the `usedAikit`/`used`
+  // filters above) — importing them here as an automatic "still crashing"
+  // signal would have produced a false positive this detector's own raw
+  // persistence doesn't actually prove. `builtValidationError` (the real
+  // validateJavaScriptCode pass against the self-healed output) already
+  // catches every one of these 4 classes WHEN the flagged name is actually
+  // rendered as JSX — same bar the self-heal pipeline itself uses — so it's
+  // the correct, already-proven-accurate signal for those cases instead.
   const survivesSelfHeal =
     builtMissingImports.length > 0 || builtTruncatedFiles.length > 0 || builtValidationError !== null
   const confirmedRenderBreaking = hadRawDefect && survivesSelfHeal
@@ -219,11 +304,19 @@ export function checkRenderHealth(files: Record<string, string> | undefined): Re
     hasFilesMap: true,
     missingImports,
     truncatedFiles,
+    undeclaredJsx,
+    missingDefaultExports,
+    missingReactHookImports,
+    shadcnFromLucide,
     validationError,
     builtValidationError,
     clean,
     builtMissingImports,
     builtTruncatedFiles,
+    builtUndeclaredJsx,
+    builtMissingDefaultExports,
+    builtMissingReactHookImports,
+    builtShadcnFromLucide,
     confirmedRenderBreaking,
     selfHealed,
     singleFileFlowUncovered: !shouldUseSandpack(files),
