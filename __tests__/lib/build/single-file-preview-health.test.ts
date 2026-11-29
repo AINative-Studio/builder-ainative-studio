@@ -22,6 +22,33 @@ const REAL_FAILURE_PAGE = `
 </html>
 `
 
+const RETRIES_EXHAUSTED_NO_CONTENT_PAGE = `
+<!DOCTYPE html>
+<html>
+<head><meta charset="UTF-8"></head>
+<body>
+  <div>
+    <h2 class="text-2xl font-semibold text-gray-900 dark:text-white mb-2">Preview Unavailable</h2>
+    <p>We couldn't load this preview. It may be very old, or generation didn't finish.</p>
+    <p class="text-sm text-gray-500">Chat ID: <code>O--VwEOMHsMreNsqWQ-Pn</code></p>
+  </div>
+</body>
+</html>
+`
+
+const STILL_GENERATING_PAGE = `
+<!DOCTYPE html>
+<html>
+<head><meta http-equiv="refresh" content="3;url=/api/preview/abc?_r=5"></head>
+<body>
+  <div>
+    <h2>Preparing your preview…</h2>
+    <p>Finishing up — this appears automatically.</p>
+  </div>
+</body>
+</html>
+`
+
 const HEALTHY_BUNDLE_WITH_EMBEDDED_FALLBACK = `
 <!DOCTYPE html>
 <html>
@@ -53,6 +80,7 @@ describe('checkSingleFilePreviewHealth', () => {
   it('flags the real server-side pre-validation failure page as broken', () => {
     const result = checkSingleFilePreviewHealth(REAL_FAILURE_PAGE)
     expect(result.brokenServerSide).toBe(true)
+    expect(result.retriesExhaustedNoContent).toBe(false)
     expect(result.looksLikeRealBundle).toBe(false)
   })
 
@@ -61,6 +89,7 @@ describe('checkSingleFilePreviewHealth', () => {
     // preview bundle contains this fallback as dead code, broken or not.
     const result = checkSingleFilePreviewHealth(HEALTHY_BUNDLE_WITH_EMBEDDED_FALLBACK)
     expect(result.brokenServerSide).toBe(false)
+    expect(result.retriesExhaustedNoContent).toBe(false)
     expect(result.looksLikeRealBundle).toBe(true)
   })
 
@@ -72,15 +101,43 @@ describe('checkSingleFilePreviewHealth', () => {
     expect(checkSingleFilePreviewHealth(buttonOnly).brokenServerSide).toBe(false)
   })
 
+  it('flags the retry-budget-exhausted "no content ever persisted" page as broken, distinct from brokenServerSide', () => {
+    // #2245's live "coffee-waitlist" repro (O--VwEOMHsMreNsqWQ-Pn), confirmed
+    // 2026-11-29: content never resolves even at ?_r=20/21, past MAX_RETRIES.
+    const result = checkSingleFilePreviewHealth(RETRIES_EXHAUSTED_NO_CONTENT_PAGE)
+    expect(result.retriesExhaustedNoContent).toBe(true)
+    expect(result.brokenServerSide).toBe(false)
+    expect(result.looksLikeRealBundle).toBe(false)
+  })
+
+  it('requires BOTH the "Preview Unavailable" heading and the "Chat ID:" label — a near-miss with only one is not enough', () => {
+    const headingOnly = '<h2>Preview Unavailable</h2><p>try again later</p>'
+    expect(checkSingleFilePreviewHealth(headingOnly).retriesExhaustedNoContent).toBe(false)
+
+    const chatIdOnly = '<h2>Something else entirely</h2><p>Chat ID: abc123</p>'
+    expect(checkSingleFilePreviewHealth(chatIdOnly).retriesExhaustedNoContent).toBe(false)
+  })
+
+  it('does NOT flag a still-in-budget "Preparing your preview…" polling page as either failure mode', () => {
+    // The whole point of this field: a company genuinely mid-generation
+    // must never be confused with one whose retry budget is exhausted.
+    const result = checkSingleFilePreviewHealth(STILL_GENERATING_PAGE)
+    expect(result.brokenServerSide).toBe(false)
+    expect(result.retriesExhaustedNoContent).toBe(false)
+    expect(result.looksLikeRealBundle).toBe(false)
+  })
+
   it('makes no claim either way for empty or missing input', () => {
-    expect(checkSingleFilePreviewHealth('')).toEqual({ brokenServerSide: false, looksLikeRealBundle: false })
-    expect(checkSingleFilePreviewHealth(undefined)).toEqual({ brokenServerSide: false, looksLikeRealBundle: false })
-    expect(checkSingleFilePreviewHealth(null)).toEqual({ brokenServerSide: false, looksLikeRealBundle: false })
+    const empty = { brokenServerSide: false, retriesExhaustedNoContent: false, looksLikeRealBundle: false }
+    expect(checkSingleFilePreviewHealth('')).toEqual(empty)
+    expect(checkSingleFilePreviewHealth(undefined)).toEqual(empty)
+    expect(checkSingleFilePreviewHealth(null)).toEqual(empty)
   })
 
   it('does not misread an unrelated 404/error document as a real bundle', () => {
     const result = checkSingleFilePreviewHealth('<html><body>404 Not Found</body></html>')
     expect(result.brokenServerSide).toBe(false)
+    expect(result.retriesExhaustedNoContent).toBe(false)
     expect(result.looksLikeRealBundle).toBe(false)
   })
 })

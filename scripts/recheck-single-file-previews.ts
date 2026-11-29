@@ -29,6 +29,15 @@ export interface TrackedSingleFileCompany {
   label: string
   chatId: string
   note?: string
+  /**
+   * Optional raw query string (no leading `?`) to send with the fetch — use
+   * `_r=20` (or higher) to request the route's retry-budget-exhausted state
+   * directly in one shot, instead of a bare fetch landing on `_r=0`'s
+   * transient "Preparing your preview…" page every time (which reads as
+   * inconclusive, not retriesExhaustedNoContent — see
+   * single-file-preview-health.ts's doc comment).
+   */
+  fetchQuery?: string
 }
 
 /**
@@ -47,10 +56,18 @@ export const TRACKED_COMPANIES: TrackedSingleFileCompany[] = [
   { label: 'an-app-that-helps-kids-with-their-school', chatId: 'EbQGqn6Eecb1ZpXdoDwgT' },
   { label: 'haulio', chatId: 'WqDndNjnRwqZzHcvQbF9D' },
   { label: 'castlo', chatId: 'LcSXVuIK1me7HJkMxhr3v' },
+  {
+    label: 'a-waitlist-landing-page-for-a-premium-coffee (coffee-waitlist)',
+    chatId: 'O--VwEOMHsMreNsqWQ-Pn',
+    fetchQuery: '_r=21',
+    note:
+      '#2245 — confirmed live 2026-11-29 at ?_r=21 (past MAX_RETRIES=20): content never resolves, terminal "Preview Unavailable" page served. #2245 is open; PR #2246 (query-limit raise) is unmerged/unverified against this specific repro.',
+  },
 ]
 
-async function fetchPreviewHtml(chatId: string): Promise<string> {
-  const res = await fetch(`${BASE_URL}/api/preview/${chatId}`, {
+async function fetchPreviewHtml(chatId: string, fetchQuery?: string): Promise<string> {
+  const qs = fetchQuery ? `?${fetchQuery}` : ''
+  const res = await fetch(`${BASE_URL}/api/preview/${chatId}${qs}`, {
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   })
   const body = await res.text()
@@ -65,23 +82,29 @@ async function main() {
 
   let healthy = 0
   let confirmedBroken = 0
+  let retriesExhausted = 0
   let inconclusive = 0
   let errored = 0
 
   for (const company of TRACKED_COMPANIES) {
     const prefix = `  ${company.label} (${company.chatId}):`
     try {
-      const html = await fetchPreviewHtml(company.chatId)
+      const html = await fetchPreviewHtml(company.chatId, company.fetchQuery)
       const result = checkSingleFilePreviewHealth(html)
       if (result.brokenServerSide) {
         confirmedBroken++
         console.log(`${prefix} CONFIRMED BROKEN — real server-side pre-validation failure page served`)
+      } else if (result.retriesExhaustedNoContent) {
+        retriesExhausted++
+        console.log(
+          `${prefix} CONFIRMED BROKEN — retry budget exhausted, generation content never persisted (Preview Unavailable page)`,
+        )
       } else if (result.looksLikeRealBundle) {
         healthy++
         console.log(`${prefix} no reliable broken-build signal (real bundle served) — NOT full browser confirmation, see module doc`)
       } else {
         inconclusive++
-        console.log(`${prefix} INCONCLUSIVE — response didn't match either known shape, inspect manually`)
+        console.log(`${prefix} INCONCLUSIVE — response didn't match any known shape (could be still-generating, inspect manually)`)
       }
       if (company.note) console.log(`      note: ${company.note}`)
     } catch (e) {
@@ -91,7 +114,7 @@ async function main() {
   }
 
   console.log(
-    `[recheck-single-file-previews] summary: healthy=${healthy} confirmedBroken=${confirmedBroken} inconclusive=${inconclusive} errored=${errored} total=${TRACKED_COMPANIES.length}`,
+    `[recheck-single-file-previews] summary: healthy=${healthy} confirmedBroken=${confirmedBroken} retriesExhausted=${retriesExhausted} inconclusive=${inconclusive} errored=${errored} total=${TRACKED_COMPANIES.length}`,
   )
 }
 
