@@ -69,10 +69,36 @@ export function stripTypeScriptInterfaces(code: string): string {
   return out
 }
 
-export function dbTokenShim(token: string, primitiveTokens: Partial<Record<FounderScopedPrimitive | 'contentworkflow', string>> = {}): string {
+export function dbTokenShim(
+  token: string,
+  primitiveTokens: Partial<Record<FounderScopedPrimitive | 'contentworkflow', string>> = {},
+  chatId?: string,
+): string {
   if (!token && Object.keys(primitiveTokens).length === 0) return ''
+  // #2135 ported to the single-file preview path: sandpackDbTokenShim()
+  // (lib/sandpack/db-token-shim.ts) already fires this same deterministic,
+  // platform-injected visitor-pageview beacon for every Sandpack-rendered
+  // company, specifically because the generation prompt's own
+  // fetch('/api/db/visitors', ...) instruction is probabilistic (an LLM
+  // either omits the call entirely or writes a `path` that never actually
+  // matches the chatId the founder's VisitorsPanel reads back by). That
+  // same root cause applies identically here — this route is the OTHER
+  // real render path (the single-file flow, ~a third of the live
+  // showcase per single-file-preview-health.ts's own doc comment) — but
+  // this shim never got the equivalent fix. Confirmed live (overnight
+  // render/dashboard-integrity loop, 2026-11-29): 5 of 9 sampled
+  // single-file-path companies have ZERO occurrences of '/api/db/visitors'
+  // anywhere in their served HTML — no beacon fires for them at all, with
+  // no platform backstop. Unconditional and same-origin here (unlike the
+  // Sandpack shim, this route is already served from builder.ainative.studio
+  // itself, so no absolute-URL rewrite is needed) — fires once per page
+  // load, guarded only on having a real token to authenticate the write.
+  const visitorBeacon = token && chatId
+    ? `try{of(${JSON.stringify('/api/db/visitors')},{method:'POST',headers:{'Content-Type':'application/json','x-ainative-db-token':${JSON.stringify(token)}},body:JSON.stringify({path:'/api/preview/'+${JSON.stringify(chatId)},ts:new Date().toISOString()})}).catch(function(){});}catch(e){}`
+    : ''
   return `<script>(function(){
   var T=${JSON.stringify(token)};var PT=${JSON.stringify(primitiveTokens)};var of=window.fetch;
+  ${visitorBeacon}
   window.fetch=function(input,init){
     try{
       var u=typeof input==='string'?input:((input&&input.url)||'');
@@ -117,7 +143,7 @@ export async function GET(
     const ssrHtml = getSSRPreview(id)
     if (ssrHtml) {
       console.log(`[Preview] No live code — serving frozen SSR HTML for ${id} (${ssrHtml.length}b)`)
-      return new Response(ssrHtml.replace(/<head([^>]*)>/i, `<head$1>${dbTokenShim(dbToken, primitiveTokens)}`), {
+      return new Response(ssrHtml.replace(/<head([^>]*)>/i, `<head$1>${dbTokenShim(dbToken, primitiveTokens, id)}`), {
         headers: {
           'Content-Type': 'text/html; charset=utf-8',
           'X-Frame-Options': 'SAMEORIGIN',
@@ -156,7 +182,7 @@ export async function GET(
         console.log(`[Preview] Restored code from ZeroDB for ID: ${id} (re-rendering with current template)${gen.designSystemId ? `, design system: ${gen.designSystemId}` : ''}`)
       } else if (gen?.ssrHtml) {
         console.log(`[Preview] No code — serving SSR HTML from ZeroDB for ID: ${id}`)
-        return new Response(gen.ssrHtml.replace(/<head([^>]*)>/i, `<head$1>${dbTokenShim(dbToken, primitiveTokens)}`), {
+        return new Response(gen.ssrHtml.replace(/<head([^>]*)>/i, `<head$1>${dbTokenShim(dbToken, primitiveTokens, id)}`), {
           headers: {
             'Content-Type': 'text/html; charset=utf-8',
             'X-Frame-Options': 'SAMEORIGIN',
@@ -763,7 +789,7 @@ window.__DETECTED_COMPONENT_NAME__ = "${detectedComponentName}";
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Preview</title>
-    ${dbTokenShim(dbToken, primitiveTokens)}
+    ${dbTokenShim(dbToken, primitiveTokens, id)}
     <!-- Google Fonts: the founder's chosen design system, or Inter+Poppins default -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>

@@ -142,6 +142,72 @@ describe('dbTokenShim — generated apps get the right header on the right path'
 })
 
 /**
+ * #2135's visitor-pageview beacon, ported from sandpackDbTokenShim()
+ * (lib/sandpack/db-token-shim.ts) to this route's OWN shim — the single-
+ * file preview path never got the equivalent fix, confirmed live
+ * (overnight render/dashboard-integrity loop, 2026-11-29): 5 of 9 sampled
+ * single-file-path companies had zero occurrences of '/api/db/visitors'
+ * anywhere in their served HTML. Same pattern as that module's own tests:
+ * track every fetch call (not just the last one) since the beacon fires
+ * on script eval, before any app code runs its own fetch calls.
+ */
+function runShimTrackingAllCalls(scriptHtml: string) {
+  const scriptMatch = scriptHtml.match(/<script>([\s\S]*?)<\/script>/)
+  const scriptBody = scriptMatch![1]
+  const calls: Array<{ url: string; init?: RequestInit }> = []
+  ;(window as any).fetch = vi.fn(async (input: any, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input?.url || ''
+    calls.push({ url, init })
+    return new Response('{}')
+  })
+  // eslint-disable-next-line no-new-func
+  new Function(scriptBody).call(window)
+  return { calls }
+}
+
+describe('dbTokenShim — #2135 visitor-pageview beacon (ported to the single-file preview path)', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('without a chatId, fires no beacon at all (unchanged prior behavior)', () => {
+    const html = dbTokenShim('real-db-token')
+    const { calls } = runShimTrackingAllCalls(html)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('without a token (even with a chatId), fires no beacon — nothing to authenticate the write with', () => {
+    const html = dbTokenShim('', {}, 'abc123XYZ')
+    // dbTokenShim('', {}) with no primitive tokens either returns '' entirely
+    expect(html).toBe('')
+  })
+
+  it('with both a token and a chatId, fires exactly one POST to /api/db/visitors on script eval, with the token header and a path containing the chatId', () => {
+    const html = dbTokenShim('real-db-token', {}, 'abc123XYZ')
+    const { calls } = runShimTrackingAllCalls(html)
+    expect(calls).toHaveLength(1)
+    expect(calls[0].url).toBe('/api/db/visitors')
+    const headers = new Headers(calls[0].init?.headers)
+    expect(headers.get('x-ainative-db-token')).toBe('real-db-token')
+    expect(calls[0].init?.method).toBe('POST')
+    const body = JSON.parse(String(calls[0].init?.body))
+    expect(body.path).toBe('/api/preview/abc123XYZ')
+    expect(typeof body.ts).toBe('string')
+  })
+
+  it('a beacon fetch rejection never throws out of script eval (best-effort)', () => {
+    const html = dbTokenShim('real-db-token', {}, 'abc123XYZ')
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/)
+    const scriptBody = scriptMatch![1]
+    ;(window as any).fetch = vi.fn(() => Promise.reject(new Error('network down')))
+    expect(() => {
+      // eslint-disable-next-line no-new-func
+      new Function(scriptBody).call(window)
+    }).not.toThrow()
+  })
+})
+
+/**
  * Real bug found live (Dispatch, 2026-09-11): FOUNDER_SCOPED_PRIMITIVES
  * (the list of primitives the preview route mints a proxy token for) only
  * ever had the original 4 entries (#443) — every founder-scoped primitive
