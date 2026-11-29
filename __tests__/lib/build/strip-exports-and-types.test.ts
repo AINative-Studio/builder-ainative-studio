@@ -137,4 +137,24 @@ describe('stripExportsAndBasicTypes', () => {
     // documented, safe fallback.
     expect(out).toBe(code)
   })
+
+  /**
+   * Real bug confirmed live (#2267 investigation, 2026-11-29, `K_q91O`
+   * repro): an array-typed basic annotation on a `reduce()` accumulator —
+   * `(acc: number[], a) => {...}` — only had `: number` stripped, leaving
+   * `acc[]` behind: `(acc[], a) => {...}`, a hard SyntaxError ("Unexpected
+   * token") since `acc[]` is neither a valid parameter nor a valid
+   * destructuring pattern.
+   */
+  it('#2267 — strips an ARRAY-typed basic annotation completely, not leaving a dangling "[]" behind', () => {
+    const code = 'const regionData = alliances.reduce((acc: number[], a) => {\n  return acc;\n}, []);'
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe('const regionData = alliances.reduce((acc, a) => {\n  return acc;\n}, []);')
+  })
+
+  it('#2267 — strips a UNION of array-typed basic annotations completely', () => {
+    const code = 'const f = (x: number[] | string[]) => x;'
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe('const f = (x) => x;')
+  })
 })

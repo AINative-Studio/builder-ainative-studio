@@ -218,16 +218,29 @@ function safeReplace(code: string, regex: RegExp, replacement: string): string {
  * function already had) rather than guessed at — over-stripping an unknown
  * type name is a worse failure mode than leaving one known-basic member
  * of a mixed union in place.
+ *
+ * Real bug confirmed live (#2267 investigation, 2026-11-29): an ARRAY-typed
+ * basic-type annotation — `(acc: number[], a) => {...}`, this generator's
+ * common pattern for a `reduce()` accumulator — only had its `: number`
+ * portion stripped by the bare regexes, leaving the `[]` suffix dangling
+ * on the parameter name: `(acc[], a) => {...}`. `acc[]` isn't valid
+ * destructuring or parameter syntax, so this is a hard "Unexpected token"
+ * SyntaxError, the same public "This build needs another pass" page as
+ * every other member of this bug family. Fixed by having each basic-type
+ * regex also consume a trailing run of `[]` immediately after the type
+ * name (and after each union member, so `: number[] | string[]` is
+ * removed as a single span too) before stripping.
  */
-const UNION_TAIL = '(?:\\s*\\|\\s*(?:any|string|number|boolean))*'
+const ARRAY_SUFFIX = '(?:\\s*\\[\\])*'
+const UNION_TAIL = `(?:\\s*\\|\\s*(?:any|string|number|boolean)${ARRAY_SUFFIX})*`
 export function stripExportsAndBasicTypes(code: string): string {
   let out = safeReplace(code, /export\s+default\s+/g, '')
   out = safeReplace(out, /export\s+/g, '')
   out = safeReplace(out, /:\s*React\.FC<.*?>/g, '')
   out = safeReplace(out, /:\s*React\.FC/g, '')
-  out = safeReplace(out, new RegExp(`:\\s*any${UNION_TAIL}`, 'g'), '')
-  out = safeReplace(out, new RegExp(`:\\s*string${UNION_TAIL}`, 'g'), '')
-  out = safeReplace(out, new RegExp(`:\\s*number${UNION_TAIL}`, 'g'), '')
-  out = safeReplace(out, new RegExp(`:\\s*boolean${UNION_TAIL}`, 'g'), '')
+  out = safeReplace(out, new RegExp(`:\\s*any${ARRAY_SUFFIX}${UNION_TAIL}`, 'g'), '')
+  out = safeReplace(out, new RegExp(`:\\s*string${ARRAY_SUFFIX}${UNION_TAIL}`, 'g'), '')
+  out = safeReplace(out, new RegExp(`:\\s*number${ARRAY_SUFFIX}${UNION_TAIL}`, 'g'), '')
+  out = safeReplace(out, new RegExp(`:\\s*boolean${ARRAY_SUFFIX}${UNION_TAIL}`, 'g'), '')
   return out
 }
