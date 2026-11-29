@@ -92,6 +92,29 @@ export default function App() {
 }
 `
 
+/**
+ * #2230 repro shape (overnight render/dashboard-integrity loop, real company
+ * "a-field-service-management-platform-that-automates-job", component
+ * Schedule.tsx): calls useState/useEffect with NO import statement at all in
+ * the file — throws `ReferenceError: useState is not defined` the instant
+ * this component renders. findMissingLocalImports/findUndeclaredJsxComponents
+ * both see this file as clean (no local/relative imports, no undeclared JSX
+ * tag) — only findMissingReactHookImports catches it.
+ */
+const MISSING_HOOK_IMPORT_CODE = `
+export default function Schedule() {
+  const [selectedDay, setSelectedDay] = useState(2)
+  useEffect(() => {
+    setSelectedDay(1)
+  }, [])
+  return (
+    <section aria-label="Schedule">
+      <p>{selectedDay}</p>
+    </section>
+  )
+}
+`
+
 async function load(opts: {
   apps: FakeApp[]
   registryOk?: boolean
@@ -380,6 +403,52 @@ const ContactFormSection = () => {
 
     expect(r.results[0].disposition).not.toBe('clean')
   })
+
+  it('#2230: flags a React hook called with zero import of it in that file — the gate was only wired into ready-gate.ts, never this retroactive sweep (overnight render/dashboard-integrity loop repro, "Schedule.tsx" shape)', async () => {
+    const { runCompletenessBackfillSweep } = await load({
+      apps: [{ slug: 'fsm-co', chatId: 'chat-fsm-co' }],
+      generations: {
+        'chat-fsm-co': {
+          generatedCode: CLEAN_CODE,
+          files: { '/src/App.tsx': CLEAN_CODE, '/src/components/Schedule.tsx': MISSING_HOOK_IMPORT_CODE },
+        },
+      },
+    })
+
+    const r = await runCompletenessBackfillSweep({ dryRun: true })
+
+    expect(r.gapsFound).toBe(1)
+    expect(r.results[0]).toMatchObject({ slug: 'fsm-co', disposition: 'would_file_task' })
+    expect(r.results[0].missingHookImports).toEqual(
+      expect.arrayContaining(['useState', 'useEffect']),
+    )
+  })
+
+  it('#2230: real run files a plain completeness-gap task (not a render-breaking-defect one) for a missing hook import', async () => {
+    const { runCompletenessBackfillSweep, createTask } = await load({
+      apps: [{ slug: 'fsm-co', chatId: 'chat-fsm-co', ownerEmail: 'founder@example.com' }],
+      generations: {
+        'chat-fsm-co': {
+          generatedCode: CLEAN_CODE,
+          files: { '/src/App.tsx': CLEAN_CODE, '/src/components/Schedule.tsx': MISSING_HOOK_IMPORT_CODE },
+        },
+      },
+    })
+
+    const r = await runCompletenessBackfillSweep({ dryRun: false })
+
+    expect(r.tasksFiled).toBe(1)
+    expect(r.results[0].disposition).toBe('filed_task')
+    expect(createTask).toHaveBeenCalledWith(
+      'founder@example.com::fsm-co',
+      expect.objectContaining({
+        title: expect.stringContaining('Fix generation completeness gap:'),
+        detail: expect.stringContaining('React hook called with zero import of it in that file'),
+        stage: 'todo',
+        source: 'cody',
+      }),
+    )
+  })
 })
 
 describe('runCompletenessBackfillSweep — idempotency and failure handling', () => {
@@ -622,6 +691,42 @@ export default function LeadsPanel() {
     expect(createTask).toHaveBeenCalledWith(
       'guest:anon::wallkind-chat-w',
       expect.objectContaining({ stage: 'todo', source: 'cody' }),
+    )
+  })
+
+  it('#2230: files a task for a missing-hook-import gap on an unregistered showcase generation (same detector gap as the registered-app sweep)', async () => {
+    const { runShowcaseCompletenessBackfillSweep, createTask } = await loadShowcase({
+      rows: [
+        {
+          chat_id: 'chat-fsm-co',
+          generated_code: SHOWCASE_PADDING + CLEAN_CODE,
+          prompt: 'field service management',
+          title: 'Fsm Co',
+          is_showcase: true,
+        },
+      ],
+      generations: {
+        'chat-fsm-co': {
+          generatedCode: SHOWCASE_PADDING + CLEAN_CODE,
+          files: { '/src/App.tsx': CLEAN_CODE, '/src/components/Schedule.tsx': MISSING_HOOK_IMPORT_CODE },
+        },
+      },
+    })
+
+    const r = await runShowcaseCompletenessBackfillSweep({ dryRun: false })
+
+    expect(r.gapsFound).toBe(1)
+    expect(r.tasksFiled).toBe(1)
+    expect(r.results[0].missingHookImports).toEqual(
+      expect.arrayContaining(['useState', 'useEffect']),
+    )
+    expect(createTask).toHaveBeenCalledWith(
+      'guest:anon::fsm-co-chat-f',
+      expect.objectContaining({
+        detail: expect.stringContaining('React hook called with zero import of it in that file'),
+        stage: 'todo',
+        source: 'cody',
+      }),
     )
   })
 

@@ -97,6 +97,7 @@ import {
   findTruncatedFiles,
   findMissingDefaultExports,
   findShadcnComponentsImportedFromLucide,
+  findMissingReactHookImports,
 } from '@/lib/build/completeness-gate'
 import { validateJavaScriptCode } from '@/lib/code-validator'
 import { createTask, listTasksForCompany } from '@/lib/build/task-store'
@@ -136,6 +137,8 @@ export interface CompletenessBackfillCompanyResult {
   renderError?: string
   missingDefaultExports?: string[]
   shadcnFromLucide?: string[]
+  /** #2230: a React hook called with zero import of it in that file — throws ReferenceError at render time. */
+  missingHookImports?: string[]
   reason?: string
 }
 
@@ -163,6 +166,7 @@ function firstReasonFor(
   missingDefaults: string[],
   shadcnFromLucide: string[],
   renderError?: string,
+  missingHookImports: string[] = [],
 ): string {
   if (missing.length > 0) {
     return `imported local module(s) never defined in the payload: ${missing.join(', ')}`
@@ -178,6 +182,9 @@ function firstReasonFor(
   }
   if (shadcnFromLucide.length > 0) {
     return `shadcn UI component(s) imported from 'lucide-react' (icon-only package, no such export): ${shadcnFromLucide.join(', ')}`
+  }
+  if (missingHookImports.length > 0) {
+    return `React hook(s) called with zero import of them in that file — throws ReferenceError at render time: ${missingHookImports.join(', ')}`
   }
   return `generation fails validateJavaScriptCode() at render time — this is the exact check behind the public "This build needs another pass" page: ${renderError}`
 }
@@ -290,6 +297,16 @@ export async function runCompletenessBackfillSweep(
     const truncated = findTruncatedFiles(files)
     const missingDefaults = findMissingDefaultExports(files)
     const shadcnFromLucide = findShadcnComponentsImportedFromLucide(files)
+    // #2230: a React hook (useState/useEffect/...) called with zero import of
+    // it in that file — throws ReferenceError the first time the component
+    // renders. The generation-time gate (ready-gate.ts) already catches this
+    // for NEW generations; this retroactive sweep was the one place it was
+    // deliberately left unwired (#2229's contested-hotspot note, since
+    // resolved), so an already-stored generation with this defect had no
+    // automated path to a tracked repair. Confirmed live: a real company's
+    // Schedule.tsx (overnight render/dashboard-integrity loop, 2026-11-29)
+    // calls useState/useEffect with no import of either anywhere in the file.
+    const missingHookImports = findMissingReactHookImports(code, files)
     // #2151: the same check that produces the live "This build needs another
     // pass" page (app/api/preview/[id]/route.ts) — never previously run from
     // any backfill/backlog path, so a company whose current generation
@@ -303,6 +320,7 @@ export async function runCompletenessBackfillSweep(
       truncated.length === 0 &&
       missingDefaults.length === 0 &&
       shadcnFromLucide.length === 0 &&
+      missingHookImports.length === 0 &&
       !renderError
     ) {
       record({ slug, disposition: 'clean' })
@@ -315,8 +333,17 @@ export async function runCompletenessBackfillSweep(
       undeclared.length === 0 &&
       truncated.length === 0 &&
       missingDefaults.length === 0 &&
-      shadcnFromLucide.length === 0
-    const firstReason = firstReasonFor(missing, undeclared, truncated, missingDefaults, shadcnFromLucide, renderError)
+      shadcnFromLucide.length === 0 &&
+      missingHookImports.length === 0
+    const firstReason = firstReasonFor(
+      missing,
+      undeclared,
+      truncated,
+      missingDefaults,
+      shadcnFromLucide,
+      renderError,
+      missingHookImports,
+    )
 
     if (dryRun) {
       record({
@@ -327,6 +354,7 @@ export async function runCompletenessBackfillSweep(
         truncatedFiles: truncated,
         missingDefaultExports: missingDefaults,
         shadcnFromLucide,
+        missingHookImports,
         renderError,
       })
       continue
@@ -342,6 +370,7 @@ export async function runCompletenessBackfillSweep(
         truncatedFiles: truncated,
         missingDefaultExports: missingDefaults,
         shadcnFromLucide,
+        missingHookImports,
         renderError,
       })
       continue
@@ -357,6 +386,7 @@ export async function runCompletenessBackfillSweep(
         truncatedFiles: truncated,
         missingDefaultExports: missingDefaults,
         shadcnFromLucide,
+        missingHookImports,
         renderError,
       })
       continue
@@ -366,6 +396,7 @@ export async function runCompletenessBackfillSweep(
       ...missing.map((m) => `Missing local import definition: ${m}`),
       ...undeclared.map((u) => `Undeclared JSX component used but never imported: ${u}`),
       ...truncated.map((t) => `File fails a strict parse (truncated/incomplete generation): ${t}`),
+      ...missingHookImports.map((h) => `React hook called with zero import of it in that file (throws ReferenceError at render time): ${h}`),
       ...missingDefaults.map((d) => `Local module imported as a default export but never exports one: ${d}`),
       ...shadcnFromLucide.map((d) => `shadcn UI component imported from 'lucide-react' instead of './components/ui/*': ${d}`),
       ...(renderError ? [`Fails validateJavaScriptCode() at render time (visitors see "This build needs another pass"): ${renderError}`] : []),
@@ -389,6 +420,7 @@ export async function runCompletenessBackfillSweep(
         truncatedFiles: truncated,
         missingDefaultExports: missingDefaults,
         shadcnFromLucide,
+        missingHookImports,
         renderError,
       })
       continue
@@ -410,6 +442,7 @@ export async function runCompletenessBackfillSweep(
       truncatedFiles: truncated,
       missingDefaultExports: missingDefaults,
       shadcnFromLucide,
+      missingHookImports,
       renderError,
     })
   }
@@ -562,13 +595,16 @@ export async function runShowcaseCompletenessBackfillSweep(
     const truncated = findTruncatedFiles(files)
     const missingDefaults = findMissingDefaultExports(files)
     const shadcnFromLucide = findShadcnComponentsImportedFromLucide(files)
+    // #2230, same as the registered-app sweep above.
+    const missingHookImports = findMissingReactHookImports(fullCode, files)
 
     if (
       missing.length === 0 &&
       undeclared.length === 0 &&
       truncated.length === 0 &&
       missingDefaults.length === 0 &&
-      shadcnFromLucide.length === 0
+      shadcnFromLucide.length === 0 &&
+      missingHookImports.length === 0
     ) {
       record({ slug, disposition: 'clean' })
       continue
@@ -578,7 +614,15 @@ export async function runShowcaseCompletenessBackfillSweep(
     // #2151 rebase note: this showcase sweep only checks structural gaps
     // above, never the render-defect check that PR adds — renderError is
     // honestly undefined here, not a stub.
-    const firstReason = firstReasonFor(missing, undeclared, truncated, missingDefaults, shadcnFromLucide, undefined)
+    const firstReason = firstReasonFor(
+      missing,
+      undeclared,
+      truncated,
+      missingDefaults,
+      shadcnFromLucide,
+      undefined,
+      missingHookImports,
+    )
 
     if (dryRun) {
       record({
@@ -589,6 +633,7 @@ export async function runShowcaseCompletenessBackfillSweep(
         truncatedFiles: truncated,
         missingDefaultExports: missingDefaults,
         shadcnFromLucide,
+        missingHookImports,
       })
       continue
     }
@@ -596,9 +641,9 @@ export async function runShowcaseCompletenessBackfillSweep(
     const scopeKey = chatScopeKey('guest:anon', slug)
     const existing = await listTasksForCompany(slug)
     // #2151 rebase note: this showcase sweep only checks structural gaps
-    // (missing/undeclared/truncated/missingDefaults/shadcnFromLucide) above,
-    // never the render-defect check that PR adds — isRenderDefect is
-    // honestly false here, not a stub.
+    // (missing/undeclared/truncated/missingDefaults/shadcnFromLucide/
+    // missingHookImports) above, never the render-defect check that PR adds
+    // — isRenderDefect is honestly false here, not a stub.
     if (hasOpenTaskForReason(existing, firstReason, false)) {
       record({
         slug,
@@ -608,6 +653,7 @@ export async function runShowcaseCompletenessBackfillSweep(
         truncatedFiles: truncated,
         missingDefaultExports: missingDefaults,
         shadcnFromLucide,
+        missingHookImports,
       })
       continue
     }
@@ -622,6 +668,7 @@ export async function runShowcaseCompletenessBackfillSweep(
         truncatedFiles: truncated,
         missingDefaultExports: missingDefaults,
         shadcnFromLucide,
+        missingHookImports,
       })
       continue
     }
@@ -629,6 +676,7 @@ export async function runShowcaseCompletenessBackfillSweep(
     const detailLines = [
       ...missing.map((m) => `Missing local import definition: ${m}`),
       ...undeclared.map((u) => `Undeclared JSX component used but never imported: ${u}`),
+      ...missingHookImports.map((h) => `React hook called with zero import of it in that file (throws ReferenceError at render time): ${h}`),
       ...truncated.map((t) => `File fails a strict parse (truncated/incomplete generation): ${t}`),
       ...missingDefaults.map((d) => `Local module imported as a default export but never exports one: ${d}`),
       ...shadcnFromLucide.map((d) => `shadcn UI component imported from 'lucide-react' instead of './components/ui/*': ${d}`),
@@ -651,6 +699,7 @@ export async function runShowcaseCompletenessBackfillSweep(
         truncatedFiles: truncated,
         missingDefaultExports: missingDefaults,
         shadcnFromLucide,
+        missingHookImports,
       })
       continue
     }
@@ -670,6 +719,7 @@ export async function runShowcaseCompletenessBackfillSweep(
       truncatedFiles: truncated,
       missingDefaultExports: missingDefaults,
       shadcnFromLucide,
+      missingHookImports,
     })
   }
 
