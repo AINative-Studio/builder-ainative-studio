@@ -218,16 +218,45 @@ function safeReplace(code: string, regex: RegExp, replacement: string): string {
  * function already had) rather than guessed at — over-stripping an unknown
  * type name is a worse failure mode than leaving one known-basic member
  * of a mixed union in place.
+ *
+ * Real bug confirmed via static analysis (2026-11-30): a TS OPTIONAL
+ * parameter/property annotation — `(title?: string)`, `(count?: number,
+ * active?: boolean)` — only had its `: string`/`: number`/`: boolean`
+ * portion stripped by the bare regexes below, leaving the optional
+ * marker dangling on the bare identifier: `(title?)`. `title?` on its
+ * own is not valid parameter or destructuring syntax in plain JS
+ * (confirmed against `@babel/parser` with no `typescript` plugin — the
+ * exact parser shape the non-module `<script>` body this function's
+ * output feeds needs to satisfy) — a hard "Unexpected token" SyntaxError,
+ * same public "This build needs another pass" page as every other
+ * member of this bug family (#2151/#2265/#2267). Optional props are an
+ * extremely common pattern for this generator, so this isn't a rare
+ * shape.
+ *
+ * Fixed by having each basic-type regex also consume an immediately
+ * preceding `?` when — and only when — it directly follows an identifier
+ * character with no whitespace in between (the `name?:` shape, via a
+ * lookbehind rather than consuming the identifier itself, so the
+ * identifier is left untouched). That excludes a ternary's `?` in every
+ * realistic formatted-code case, since a ternary condition is virtually
+ * always separated from `?` by a space (`cond ? a : b`), which this
+ * lookbehind requires to be absent. An unformatted/minified `cond?a:b`
+ * ternary whose "then" branch happens to be exactly `any`/`string`/
+ * `number`/`boolean` is a theoretical remaining false-positive this
+ * doesn't rule out — not observed in any real generation, and the same
+ * class of accepted tradeoff this function's other heuristics already
+ * make (see the union-member note above).
  */
 const UNION_TAIL = '(?:\\s*\\|\\s*(?:any|string|number|boolean))*'
+const OPTIONAL_MARKER = '(?:(?<=[A-Za-z0-9_$])\\?)?'
 export function stripExportsAndBasicTypes(code: string): string {
   let out = safeReplace(code, /export\s+default\s+/g, '')
   out = safeReplace(out, /export\s+/g, '')
   out = safeReplace(out, /:\s*React\.FC<.*?>/g, '')
   out = safeReplace(out, /:\s*React\.FC/g, '')
-  out = safeReplace(out, new RegExp(`:\\s*any${UNION_TAIL}`, 'g'), '')
-  out = safeReplace(out, new RegExp(`:\\s*string${UNION_TAIL}`, 'g'), '')
-  out = safeReplace(out, new RegExp(`:\\s*number${UNION_TAIL}`, 'g'), '')
-  out = safeReplace(out, new RegExp(`:\\s*boolean${UNION_TAIL}`, 'g'), '')
+  out = safeReplace(out, new RegExp(`${OPTIONAL_MARKER}:\\s*any${UNION_TAIL}`, 'g'), '')
+  out = safeReplace(out, new RegExp(`${OPTIONAL_MARKER}:\\s*string${UNION_TAIL}`, 'g'), '')
+  out = safeReplace(out, new RegExp(`${OPTIONAL_MARKER}:\\s*number${UNION_TAIL}`, 'g'), '')
+  out = safeReplace(out, new RegExp(`${OPTIONAL_MARKER}:\\s*boolean${UNION_TAIL}`, 'g'), '')
   return out
 }

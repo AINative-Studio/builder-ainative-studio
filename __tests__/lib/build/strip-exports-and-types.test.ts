@@ -137,4 +137,42 @@ describe('stripExportsAndBasicTypes', () => {
     // documented, safe fallback.
     expect(out).toBe(code)
   })
+
+  /**
+   * Real bug confirmed via static analysis (2026-11-30): an optional
+   * parameter/property annotation (`title?: string`) only had its
+   * `: string` portion stripped, leaving the optional marker dangling on
+   * the bare identifier — `title?` — which is not valid parameter or
+   * destructuring syntax in plain JS and throws "Unexpected token" at
+   * parse time.
+   */
+  it('strips a dangling "?" optional-parameter marker along with its basic-type annotation', () => {
+    const code = 'function Foo(title?: string) { return title; }'
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe('function Foo(title) { return title; }')
+  })
+
+  it('strips the optional marker on multiple optional basic-typed params in one signature', () => {
+    const code = 'function Foo(count?: number, active?: boolean, label?: any) { return count; }'
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe('function Foo(count, active, label) { return count; }')
+  })
+
+  it('strips the optional marker together with a union of known basic types', () => {
+    const code = 'function Foo(id?: number | string) { return id; }'
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe('function Foo(id) { return id; }')
+  })
+
+  it('does not mistake a ternary\'s "? ... :" (space before "?") for an optional-parameter marker', () => {
+    const code = 'const x = isReady ? "a" : "b";'
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe(code)
+  })
+
+  it('leaves a decoy "title?: string" sequence inside a string literal untouched', () => {
+    const code = 'const snippet = "title?: string";'
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe(code)
+  })
 })
