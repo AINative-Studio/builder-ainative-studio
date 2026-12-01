@@ -777,6 +777,31 @@ function App(){
     expect(hasFakeButtonGap(NO_OP_NAV_CTA)).toBe(true)
   })
 
+  // #2300 (real, live on "coppice"): a custom <Button> wrapper component
+  // with a "Get Early Access" CTA that has NO onClick prop at all — only a
+  // data-agent-action marker, which used to be enough to satisfy
+  // hasNoOpCtaButton's hasHandler check even though nothing in the app
+  // actually wires it to a click. The wrapper itself (`ui/Button.tsx`) just
+  // spreads `...props` onto a plain `<button>`, so with no onClick passed
+  // in, clicking it genuinely does nothing.
+  const NO_OP_CUSTOM_BUTTON_WITH_AGENT_ACTION_ONLY = `
+function HeroSection(){
+  return (<Button className="bg-[#E85A2A] text-white" data-agent-action="get-early-access">Get Early Access</Button>)
+}`
+
+  it('THE BUG (#2300, coppice): flags a CTA whose only attribute is data-agent-action, with no real onClick/href', () => {
+    expect(hasFakeButtonGap(NO_OP_CUSTOM_BUTTON_WITH_AGENT_ACTION_ONLY)).toBe(true)
+  })
+
+  it('does NOT flag a CTA that has a real onClick in addition to its data-agent-action metadata', () => {
+    const code = `
+function App(){
+  const handleEarlyAccess = () => document.getElementById('waitlist')?.scrollIntoView()
+  return (<button onClick={handleEarlyAccess} data-agent-action="get-early-access">Get Early Access</button>)
+}`
+    expect(hasFakeButtonGap(code)).toBe(false)
+  })
+
   // #1783 (real, click-tested live on "shoplo-product"): a fully-wired cart
   // (add to cart, quantity, running total) silently dead-ends at Checkout.
   it('THE BUG: flags a no-op "Checkout" button at the end of an otherwise-real cart flow (#1783)', () => {
