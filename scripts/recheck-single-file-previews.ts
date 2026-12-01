@@ -28,6 +28,8 @@ export interface TrackedSingleFileCompany {
   /** Showcase slug or a short human label — for the printed report only, not looked up. */
   label: string
   chatId: string
+  /** Issue(s) that reported this company as broken, e.g. "#2245". Omit for a tracked-healthy entry. */
+  issueRef?: string
   note?: string
 }
 
@@ -47,10 +49,35 @@ export const TRACKED_COMPANIES: TrackedSingleFileCompany[] = [
   { label: 'an-app-that-helps-kids-with-their-school', chatId: 'EbQGqn6Eecb1ZpXdoDwgT' },
   { label: 'haulio', chatId: 'WqDndNjnRwqZzHcvQbF9D' },
   { label: 'castlo', chatId: 'LcSXVuIK1me7HJkMxhr3v' },
+  // Confirmed BROKEN (retries-exhausted "Preview Unavailable" terminal page,
+  // real chat ids from this loop's own live sampling, 2026-11-30) — the
+  // single-signal checkSingleFilePreviewHealth previously had no way to
+  // recognize this shape at all (see that module's doc comment), so these
+  // were misreported as merely "inconclusive" in every prior sweep.
+  {
+    label: 'a-waitlist-landing-page-for-a-premium-coffee',
+    chatId: 'O--VwEOMHsMreNsqWQ-Pn',
+    issueRef: '#2245',
+    note: 'Same chat_id #2245 already named as one of its own two root-cause repro cases.',
+  },
+  { label: 'cody-final-verify-760b', chatId: '7mFvBJ--dcZSJHgIEYg5t', issueRef: '#2245' },
+  { label: 'saas-pricing-page', chatId: '4MDi2dImsZkZKUkHQbQmV', issueRef: '#2245' },
+  { label: 'saas-landing-page', chatId: 'xHwI2DuPcL7x9otyI6a-m', issueRef: '#2245' },
 ]
 
+// `?_r=` rides past the route's own retry-count gate (MAX_RETRIES=20 as of
+// `app/api/preview/[id]/route.ts`) in a single request instead of waiting
+// through ~20 real meta-refresh cycles (~60s) a browser would take to get
+// there. This is a pure read of current state, not a speed-up of anything:
+// if `content` already exists the route serves it unconditionally regardless
+// of `_r`, so a genuinely-healthy or still-generating-but-recoverable company
+// renders identically either way — only a company truly stuck forever (no
+// content at any `_r`) reaches the real terminal "Preview Unavailable" page
+// this fetch needs to see to tell the two apart (#2245 repro, 2026-11-30).
+const RETRY_PARAM_PAST_MAX = 25
+
 async function fetchPreviewHtml(chatId: string): Promise<string> {
-  const res = await fetch(`${BASE_URL}/api/preview/${chatId}`, {
+  const res = await fetch(`${BASE_URL}/api/preview/${chatId}?_r=${RETRY_PARAM_PAST_MAX}`, {
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   })
   const body = await res.text()
@@ -69,13 +96,13 @@ async function main() {
   let errored = 0
 
   for (const company of TRACKED_COMPANIES) {
-    const prefix = `  ${company.label} (${company.chatId}):`
+    const prefix = `  ${company.label} (${company.chatId})${company.issueRef ? ` [${company.issueRef}]` : ''}:`
     try {
       const html = await fetchPreviewHtml(company.chatId)
       const result = checkSingleFilePreviewHealth(html)
       if (result.brokenServerSide) {
         confirmedBroken++
-        console.log(`${prefix} CONFIRMED BROKEN — real server-side pre-validation failure page served`)
+        console.log(`${prefix} CONFIRMED BROKEN — real server-side terminal failure page served (${result.reason})`)
       } else if (result.looksLikeRealBundle) {
         healthy++
         console.log(`${prefix} no reliable broken-build signal (real bundle served) — NOT full browser confirmation, see module doc`)

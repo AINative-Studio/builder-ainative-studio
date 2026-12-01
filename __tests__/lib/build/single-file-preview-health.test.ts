@@ -49,11 +49,70 @@ const HEALTHY_BUNDLE_WITH_EMBEDDED_FALLBACK = `
 </html>
 `
 
+const REAL_RETRIES_EXHAUSTED_PAGE = `
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"></head>
+<body>
+  <div>
+    <h2 class="text-2xl font-semibold text-gray-900 dark:text-white mb-2">Preview Unavailable</h2>
+    <p>We couldn't load this preview. It may be very old, or generation didn't finish.</p>
+    <p>Chat ID: <code class="bg-gray-100">O--VwEOMHsMreNsqWQ-Pn</code></p>
+    <button onclick="window.parent.postMessage({ type: 'ainative-preview-nav', action: 'regenerate' }, '*')">Regenerate</button>
+  </div>
+</body>
+</html>
+`
+
+const HEALTHY_BUNDLE_WITH_PREVIEW_UNAVAILABLE_COMMENT = `
+<!DOCTYPE html>
+<html>
+<head>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+</head>
+<body>
+  <script type="text/babel">
+    // identical in spirit to the #1550/#1560 fix for the OTHER two error
+    // pages in this same file (Preview Unavailable, Component Not Found),
+    // which this boundary was never given.
+    ReactDOM.render(React.createElement(App), document.getElementById('root'))
+  </script>
+</body>
+</html>
+`
+
 describe('checkSingleFilePreviewHealth', () => {
   it('flags the real server-side pre-validation failure page as broken', () => {
     const result = checkSingleFilePreviewHealth(REAL_FAILURE_PAGE)
     expect(result.brokenServerSide).toBe(true)
+    expect(result.reason).toBe('validation-failed')
     expect(result.looksLikeRealBundle).toBe(false)
+  })
+
+  it('flags the real server-side retries-exhausted "Preview Unavailable" page as broken (#2245 repro, 2026-11-30)', () => {
+    const result = checkSingleFilePreviewHealth(REAL_RETRIES_EXHAUSTED_PAGE)
+    expect(result.brokenServerSide).toBe(true)
+    expect(result.reason).toBe('retries-exhausted')
+    expect(result.looksLikeRealBundle).toBe(false)
+  })
+
+  it('does NOT flag a healthy bundle merely because its embedded comment mentions "Preview Unavailable" in passing', () => {
+    // Same false-positive shape as #2222, for the second terminal page: the
+    // route's own ErrorBoundary comment names "Preview Unavailable" as
+    // plain prose, with neither the real heading tag nor the chat-id marker.
+    const result = checkSingleFilePreviewHealth(HEALTHY_BUNDLE_WITH_PREVIEW_UNAVAILABLE_COMMENT)
+    expect(result.brokenServerSide).toBe(false)
+    expect(result.reason).toBeUndefined()
+    expect(result.looksLikeRealBundle).toBe(true)
+  })
+
+  it('requires BOTH the "Preview Unavailable" heading and the chat-id marker — a near-miss with only one is not enough', () => {
+    const headingOnly = '<h2>Preview Unavailable</h2><p>no chat id marker here</p>'
+    expect(checkSingleFilePreviewHealth(headingOnly).brokenServerSide).toBe(false)
+
+    const chatIdOnly = '<p>Chat ID: <code>abc123</code></p>'
+    expect(checkSingleFilePreviewHealth(chatIdOnly).brokenServerSide).toBe(false)
   })
 
   it('does NOT flag a healthy bundle merely because it embeds the generic ErrorBoundary fallback source', () => {
