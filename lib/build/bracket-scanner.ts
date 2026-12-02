@@ -295,6 +295,74 @@ export function maskComments(code: string): string {
 }
 
 /**
+ * Length-preserving mask of `//`/`/* *\/` comments AND string/template-
+ * literal CONTENTS (all blanked to spaces, newlines kept) — a deliberate,
+ * separate opt-in from `maskComments` above, not a change to it (per that
+ * function's own doc comment and #1893's audit: the several mask* variants
+ * across this codebase have genuine behavioral divergences on string-
+ * content masking that need an explicit choice per call site, not a
+ * byte-identical swap).
+ *
+ * Added for #2311/#2310's bug class: output-validator.ts's `countH1Tags()`
+ * (#1826) and lib/code-validator.ts's AX-5 single-h1 autofix (#1917) were
+ * both made comment-blind, but a `<h1>` mentioned inside a quoted string or
+ * template literal — a routine shape for a docs/blog/SEO-tool company's
+ * generated page literally displaying `"<h1>Example</h1>"` as instructional
+ * example text — still inflated the count. Reuses this file's own
+ * `resolveStringOpen`/`findBacktickEnd` so the string-boundary logic never
+ * drifts from `maskComments`'s.
+ */
+export function maskCommentsAndStrings(code: string): string {
+  let out = ''
+  let i = 0
+  while (i < code.length) {
+    const ch = code[i]
+    const next = code[i + 1]
+    if (ch === '\\') {
+      out += code.slice(i, i + 2)
+      i += 2
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      const resolved = resolveStringOpen(code, i, ch)
+      if (resolved === null) {
+        out += ch
+        i++
+        continue
+      }
+      const realEnd = resolved.end === -1 ? code.length - 1 : resolved.end
+      out += code.slice(i, realEnd + 1).replace(/[^\n]/g, ' ')
+      i = realEnd + 1
+      continue
+    }
+    if (ch === '`') {
+      const end = findBacktickEnd(code, i)
+      const realEnd = end === -1 ? code.length - 1 : end
+      out += code.slice(i, realEnd + 1).replace(/[^\n]/g, ' ')
+      i = realEnd + 1
+      continue
+    }
+    if (ch === '/' && next === '/') {
+      let end = code.indexOf('\n', i)
+      if (end === -1) end = code.length
+      out += ' '.repeat(end - i)
+      i = end
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      let end = code.indexOf('*/', i + 2)
+      end = end === -1 ? code.length : end + 2
+      out += ' '.repeat(Math.min(end, code.length) - i)
+      i = Math.min(end, code.length)
+      continue
+    }
+    out += ch
+    i++
+  }
+  return out
+}
+
+/**
  * Keywords/operators after which a bare `/` is (almost) always a regex
  * literal's opening delimiter rather than division — used by
  * isRegexLiteralStart() below. Deliberately not exhaustive: a false
