@@ -162,6 +162,32 @@ describe('stripExportsAndBasicTypes', () => {
   })
 
   /**
+   * Overnight render/dashboard-integrity loop, 2026-12-02: the old lazy
+   * `<.*?>` regex this PR's stripReactFCObjectGenerics() replaces couldn't
+   * match at all across a newline (`.` never matches `\n` without the `s`
+   * flag), so a multi-line prop-object generic — a common formatting style
+   * for a component with 2+ props — was left completely unstripped,
+   * producing `const Foo<{ ... }> = (...)`, a hard SyntaxError in the
+   * non-module `<script>` tag (`<{` reads as a comparison, not a generic).
+   * stripReactFCObjectGenerics()'s brace-matching is character-based, not
+   * line-based, so it should already handle this; asserting it explicitly
+   * here guards against a future regression back to a single-line-only
+   * regex.
+   */
+  it('strips a React.FC<{...}> generic whose object type spans multiple lines', () => {
+    const code = [
+      'export const Foo: React.FC<{',
+      '  title: string',
+      '  count: number',
+      '}> = ({ title, count }) => {',
+      '  return null;',
+      '};',
+    ].join('\n')
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe(['const Foo = ({ title, count }) => {', '  return null;', '};'].join('\n'))
+  })
+
+  /**
    * Real bug confirmed live ("A Subscription Box Service For Artisanal
    * Coffee Beans" company, 2026-11-29): a destructured parameter's inline
    * object-type annotation — `({ title, subtitle, onMenuToggle, ...rest }:
