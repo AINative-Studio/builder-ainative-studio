@@ -94,13 +94,28 @@ function maskStringsAndBlockCommentsOnly(code: string): string {
  * interface with no nested braces (same brace found either way). Same fix
  * as app/api/preview/[id]/route.ts's stripTypeScriptInterfaces() (#1633),
  * now sharing the same underlying utility instead of each duplicating it.
+ *
+ * Also comment/string-blind at the HEAD match itself (same gap found and
+ * fixed in app/api/preview/[id]/route.ts's sibling copy): `headRe` used to
+ * run against the raw `code`, so displayed page copy like `"Tip: write
+ * interface Config { in your docs"` false-matched as a real declaration,
+ * and — since a decoy match has no real closing brace nearby — the scanner
+ * walked past the string into real code looking for one, deleting
+ * everything up to the next real `}` (often the component's own closing
+ * brace). Fixed by running `headRe` against `maskStringsAndBlockCommentsOnly`'s
+ * output (already defined above for the FILE-marker scan) instead of the
+ * raw code, so a decoy match inside a string/block comment is invisible to
+ * it; a decoy inside a `//` line comment is a known, deliberate gap this
+ * file's mask already accepts elsewhere for the same reason (masking line
+ * comments would also hide a real marker/declaration sitting in one).
  */
 function stripTypeScriptInterfaces(code: string): string {
+  const masked = maskStringsAndBlockCommentsOnly(code)
   const headRe = /interface\s+\w+\s*\{/g
   let out = ''
   let lastIndex = 0
   let m: RegExpExecArray | null
-  while ((m = headRe.exec(code))) {
+  while ((m = headRe.exec(masked))) {
     const openIdx = m.index + m[0].length - 1
     const closeIdx = findMatchingBrace(code, openIdx)
     if (closeIdx === -1) continue
