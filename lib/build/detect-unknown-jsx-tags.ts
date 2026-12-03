@@ -17,6 +17,22 @@
  * `window.HTMLButtonElement = function HTMLButtonElement(props) {...}` —
  * clobbering the real global DOM constructor with a fake React component,
  * for a tag that was never real JSX usage in the first place.
+ *
+ * Real gap, confirmed live (pathly-47FNBg, chatId 47FNBgmHj-qydw0NwRwKZ):
+ * the "icon map" idiom — `const features = [{ icon: Brain, ... }, { icon:
+ * Users, ... }]` rendered later via `<feature.icon />` — references the
+ * icon component as a BARE identifier value, never as `<Users`. The regex
+ * above only ever matches text immediately following a literal `<`, so an
+ * icon that's only ever used this way (never also as a direct `<Users`
+ * JSX tag elsewhere in the file) is invisible to it: no fallback gets
+ * generated, `Users` stays undefined, and evaluating the `features` array
+ * throws `ReferenceError: Users is not defined` synchronously on first
+ * render — a guaranteed, reproducible crash, not a transient one. `Brain`/
+ * `Target` happened to also appear as plain `<Brain`/`<Target` tags
+ * elsewhere in this same file and got caught; `Users` only ever appears as
+ * an `icon:` value, so it didn't. `detectIconMapIdentifiers` below closes
+ * that gap by also matching the `icon:`/`icon={...}` key pattern directly,
+ * independent of whether the same name also shows up as a real JSX tag.
  */
 export function detectUnknownJsxTags(componentCode: string, knownComponents: Set<string>): string[] {
   const jsxTagRe = /<([A-Z][a-zA-Z0-9]+)[\s/>]/g
@@ -35,5 +51,28 @@ export function detectUnknownJsxTags(componentCode: string, knownComponents: Set
     if (isGeneric || isDomType) continue
     tags.add(name)
   }
+  for (const name of detectIconMapIdentifiers(componentCode)) {
+    tags.add(name)
+  }
   return [...tags].filter((tag) => !knownComponents.has(tag))
+}
+
+/**
+ * Catch icon-map values the `<Tag` scan above can't see: `icon: Brain`,
+ * `icon:Users`, `icon = Target`, or the JSX-prop form `icon={Star}`. These
+ * assign a PascalCase identifier as a plain value, later rendered via a
+ * member-expression tag (`<feature.icon />`) that the `<([A-Z]...)` regex
+ * doesn't match either (it starts with a lowercase variable name). Scoped
+ * narrowly to the literal `icon` key, case-insensitive, so it can't pick up
+ * unrelated PascalCase identifiers elsewhere in the file.
+ */
+function detectIconMapIdentifiers(componentCode: string): string[] {
+  const iconValueRe = /\bicon\s*[:=]\s*\{?\s*([A-Z][a-zA-Z0-9]+)\b/gi
+  const names = new Set<string>()
+  for (const m of componentCode.matchAll(iconValueRe)) {
+    const name = m[1]
+    if (/^HTML[A-Z]|Element$|EventTarget$/.test(name)) continue
+    names.add(name)
+  }
+  return [...names]
 }
