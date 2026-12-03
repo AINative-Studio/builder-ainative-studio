@@ -609,6 +609,82 @@ export async function createTask(
 }
 
 /**
+ * Hard safety bound on how many PAGES `fetchTaskRowsPaged` below will ever
+ * fetch for one filter — 10 * MAX_LOAD_TASKS = 2000 rows, comfortably above
+ * the largest real per-company row count confirmed live so far (castlo,
+ * ~1616, per #2302) while still keeping a pathological scope_key bounded
+ * rather than truly unbounded.
+ */
+const MAX_TASK_SCAN_PAGES = 10
+
+/**
+ * Page through the real `/query` endpoint for `filters`, instead of trusting
+ * a single `limit: MAX_LOAD_TASKS` request (#2312 — that endpoint gives no
+ * confirmed ordering guarantee, so for any scope_key/regex matching MORE
+ * rows than one page, which rows land inside that page is undefined: a
+ * company's `listTasksForCompany` result could silently miss its own most
+ * recent tasks — confirmed live, vesto's "Fix CTA button handlers and add
+ * visitor-tracking beacon" task vanished from the 200-row window entirely).
+ *
+ * This repo has no confirmed evidence either way for whether the `/query`
+ * endpoint honors a `skip` offset the way the plain `/rows` endpoint does
+ * (proven in app-registry.ts/loop-enrollment.ts) — this sandbox has no live
+ * ZeroDB credentials to test it directly. So this pages defensively: each
+ * page after the first is deduped by row id against everything already
+ * collected, and paging stops the moment a page adds zero NEW rows. That
+ * makes both possible realities safe:
+ *   - if `skip` is honored, this genuinely walks every row (up to the
+ *     MAX_TASK_SCAN_PAGES safety bound);
+ *   - if `skip` is silently ignored, page 2 just re-returns page 1 verbatim,
+ *     0 new rows, and this stops after exactly one wasted extra call — the
+ *     exact same single-page result callers got before this change, no
+ *     regression either way.
+ *
+ * Only the FIRST page's failure propagates (so an existing caller's
+ * fallback-on-throw behavior is unchanged); a later page failing just stops
+ * pagination with whatever real rows were already collected, rather than
+ * discarding them.
+ */
+async function fetchTaskRowsPaged(filters: Record<string, unknown>): Promise<any[]> {
+  const seen = new Set<string>()
+  const all: any[] = []
+  for (let page = 0; page < MAX_TASK_SCAN_PAGES; page++) {
+    const skip = page * MAX_LOAD_TASKS
+    const result: any =
+      page === 0
+        ? await zerodbRequest(
+            'POST',
+            `/v1/projects/${PROJECT_ID}/database/tables/${TABLE_NAME}/query`,
+            { filters, limit: MAX_LOAD_TASKS, skip },
+            { retries: 1 },
+          )
+        : await (async () => {
+            try {
+              return await zerodbRequest(
+                'POST',
+                `/v1/projects/${PROJECT_ID}/database/tables/${TABLE_NAME}/query`,
+                { filters, limit: MAX_LOAD_TASKS, skip },
+                { retries: 1 },
+              )
+            } catch {
+              return null
+            }
+          })()
+    const rows: any[] = Array.isArray(result) ? result : result?.data || result?.rows || []
+    let newCount = 0
+    for (const r of rows) {
+      const key = String(r?.row_id ?? r?.row_data?.id ?? JSON.stringify(r))
+      if (seen.has(key)) continue
+      seen.add(key)
+      all.push(r)
+      newCount++
+    }
+    if (rows.length === 0 || newCount === 0 || rows.length < MAX_LOAD_TASKS) break
+  }
+  return all
+}
+
+/**
  * List tasks for a scope, newest-updated first, capped at `limit`. Returns [] on
  * empty / failure — an honest empty state for a new company, never fabricated.
  */
@@ -674,18 +750,17 @@ export async function listTasksForCompany(companySlug: string): Promise<BuildTas
   const slug = String(companySlug || '').trim().toLowerCase()
   if (!slug) return []
   try {
-    const result = await zerodbRequest(
-      'POST',
-      `/v1/projects/${PROJECT_ID}/database/tables/${TABLE_NAME}/query`,
-      { filters: { scope_key: { $regex: `::${slug}$` } }, limit: MAX_LOAD_TASKS },
-      { retries: 1 },
-    )
-    const rows: any[] = Array.isArray(result) ? result : result?.data || result?.rows || []
+    const rows = await fetchTaskRowsPaged({ scope_key: { $regex: `::${slug}$` } })
     const tasks = rows
       .filter((r) => scopeKeyBelongsToCompany(String(r?.row_data?.scope_key || ''), slug))
       .map((r) => coerceTask(r))
       .filter((t): t is BuildTask => t !== null)
-    return sortTasks(mergeGiteaTasks(tasks)).slice(0, MAX_LOAD_TASKS)
+    // #2312 — no further re-slice to MAX_LOAD_TASKS here: fetchTaskRowsPaged
+    // already bounds the real scan to MAX_TASK_SCAN_PAGES pages, and sorting
+    // happens AFTER collecting every page, so a company with >200 real rows
+    // still gets its true newest tasks, not a second arbitrary truncation
+    // back down to one page's worth.
+    return sortTasks(mergeGiteaTasks(tasks))
   } catch (e) {
     console.warn('[task-store] listTasksForCompany /query failed, falling back to a single-page scan:', (e as Error)?.name || e)
     try {
@@ -752,13 +827,14 @@ export async function updateTask(
   // Nothing to change beyond the timestamp → treat as a no-op success.
   if (Object.keys(patchFields).length === 1) return true
   try {
-    const result = await zerodbRequest(
-      'POST',
-      `/v1/projects/${PROJECT_ID}/database/tables/${TABLE_NAME}/query`,
-      { filters: { scope_key: scopeKey }, limit: MAX_LOAD_TASKS },
-      { retries: 1 },
-    )
-    const rows: any[] = result?.data || []
+    // #2312 — a company/owner scope with >MAX_LOAD_TASKS real rows could
+    // have `id` sitting outside whichever arbitrary 200-row window the
+    // unordered /query endpoint happened to return, making this lookup
+    // silently miss a real task and drop its stage/output update on the
+    // floor (e.g. a genuinely-completed task staying "todo"/"in_progress"
+    // forever in the founder's own Tasks panel). Pages the same way
+    // listTasksForCompany now does.
+    const rows: any[] = await fetchTaskRowsPaged({ scope_key: scopeKey })
     const row = rows.find((r) => r?.row_data?.id === id)
     if (!row?.row_id) return false
     const merged = { ...row.row_data, ...patchFields }
