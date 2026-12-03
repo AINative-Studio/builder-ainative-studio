@@ -644,6 +644,14 @@ const MAX_TASK_SCAN_PAGES = 10
  * fallback-on-throw behavior is unchanged); a later page failing just stops
  * pagination with whatever real rows were already collected, rather than
  * discarding them.
+ *
+ * #2240/#2241 — `zerodbRequest()` returns `null` (does NOT throw) once a
+ * non-ok HTTP response exhausts its retry budget. The first page explicitly
+ * throws on that `null` rather than silently reading it as "zero rows", so
+ * a transient 500/429 still reaches a caller's own fallback-on-throw path
+ * (e.g. listTasksForCompany's single-page rows scan) instead of a real
+ * idempotency check like hasOpenTaskForReason() mistaking "query failed" for
+ * "no existing task" and filing a duplicate backlog item.
  */
 async function fetchTaskRowsPaged(filters: Record<string, unknown>): Promise<any[]> {
   const seen = new Set<string>()
@@ -652,12 +660,18 @@ async function fetchTaskRowsPaged(filters: Record<string, unknown>): Promise<any
     const skip = page * MAX_LOAD_TASKS
     const result: any =
       page === 0
-        ? await zerodbRequest(
-            'POST',
-            `/v1/projects/${PROJECT_ID}/database/tables/${TABLE_NAME}/query`,
-            { filters, limit: MAX_LOAD_TASKS, skip },
-            { retries: 1 },
-          )
+        ? await (async () => {
+            const r = await zerodbRequest(
+              'POST',
+              `/v1/projects/${PROJECT_ID}/database/tables/${TABLE_NAME}/query`,
+              { filters, limit: MAX_LOAD_TASKS, skip },
+              { retries: 1 },
+            )
+            if (r === null) {
+              throw new Error('[task-store] fetchTaskRowsPaged /query returned null (request failed)')
+            }
+            return r
+          })()
         : await (async () => {
             try {
               return await zerodbRequest(

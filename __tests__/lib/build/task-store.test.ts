@@ -1037,6 +1037,30 @@ describe('listTasksForCompany pagination beyond MAX_LOAD_TASKS (#2312)', () => {
     const tasks = await listTasksForCompany('acme')
     expect(tasks.length).toBe(220)
   })
+
+  it('falls through to the single-page rows-scan fallback when the primary query exhausts retries and returns null, instead of silently reading that as zero tasks (#2240/#2241, generalized through the paging helper)', async () => {
+    let call = 0
+    const fn = vi.fn(async (url: string, init?: any) => {
+      call++
+      const u = String(url)
+      // The primary /query path retries once (2 attempts), both non-ok ->
+      // zerodbRequest returns null without throwing.
+      if (u.endsWith('/query') && init?.method === 'POST') {
+        return { ok: false, status: 500, json: async () => ({}), text: async () => '' } as any
+      }
+      // The fallback GET rows scan succeeds with a real row.
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ data: [{ row_data: { id: 'a', title: 'fallback task', scope_key: 'founder@x.com::acme' } }] }),
+        text: async () => '',
+      } as any
+    })
+    vi.stubGlobal('fetch', fn)
+    const tasks = await listTasksForCompany('acme')
+    expect(tasks.map((t) => t.id)).toEqual(['a'])
+    expect(call).toBeGreaterThanOrEqual(3) // 2 exhausted query attempts + at least 1 fallback call
+  })
 })
 
 describe('updateTask finds a row past the first page when the server honors `skip` (#2312)', () => {
