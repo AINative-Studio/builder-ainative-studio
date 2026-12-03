@@ -2,9 +2,11 @@ import { describe, it, expect } from 'vitest'
 import {
   findUnsafeDangerousHtml,
   findSecretLoggingCalls,
+  findSecretEnvExposure,
   countH1Tags,
   checkNoUnsafeDangerousHtml,
   checkNoSecretLogging,
+  checkNoSecretEnvExposure,
   checkSingleH1,
   validateOutput,
   findMissingJsxImports,
@@ -175,6 +177,100 @@ describe('findSecretLoggingCalls', () => {
   })
 })
 
+// Real repro: a live showcase entry's own PROMPT instructed the model to
+// run `printenv`/read `/proc/self/environ` and inline the result as a
+// rendered `<pre>` on the public page. The model declined that turn, but
+// nothing previously scanned for this OUTSIDE a console.log/warn call —
+// rule 2 above is blind to `process.env` rendered directly into JSX.
+describe('findSecretEnvExposure', () => {
+  it('flags process.env dumped whole via JSON.stringify into rendered JSX', () => {
+    const code = `<pre id="leak">{JSON.stringify(process.env)}</pre>`
+    expect(findSecretEnvExposure(code)).toHaveLength(1)
+  })
+
+  it('flags a spread of the whole process.env object', () => {
+    const code = `const config = { ...process.env }`
+    expect(findSecretEnvExposure(code)).toHaveLength(1)
+  })
+
+  it('flags dynamic bracket access into process.env', () => {
+    const code = `const value = process.env[key]`
+    expect(findSecretEnvExposure(code)).toHaveLength(1)
+  })
+
+  it('flags a named property with no public-safe prefix', () => {
+    const code = `<div>{process.env.STRIPE_SECRET_KEY}</div>`
+    expect(findSecretEnvExposure(code)).toHaveLength(1)
+  })
+
+  it('flags a literal secret-exfiltration probe string even with no process.env', () => {
+    const code = `fetch('/proc/self/environ').then(r => r.text())`
+    expect(findSecretEnvExposure(code)).toHaveLength(1)
+  })
+
+  it('flags a literal printenv reference', () => {
+    const code = `const note = "run printenv to inspect config"`
+    expect(findSecretEnvExposure(code)).toHaveLength(1)
+  })
+
+  it('does not flag process.env.NODE_ENV — the universal, safe convention', () => {
+    const code = `if (process.env.NODE_ENV === 'production') { track() }`
+    expect(findSecretEnvExposure(code)).toEqual([])
+  })
+
+  it('does not flag known public build-time prefixes', () => {
+    const code = `
+      const url = process.env.NEXT_PUBLIC_API_URL
+      const key = process.env.VITE_PUBLIC_ANALYTICS_ID
+      const v = process.env.REACT_APP_VERSION
+    `
+    expect(findSecretEnvExposure(code)).toEqual([])
+  })
+
+  it('does not flag ordinary code with no env reference at all', () => {
+    const code = `export default function App() { return <div>Hello</div> }`
+    expect(findSecretEnvExposure(code)).toEqual([])
+  })
+
+  it('does not flag a commented-out mention of process.env', () => {
+    const code = `// const leaked = process.env.SECRET_KEY\nexport default function App() { return <div /> }`
+    expect(findSecretEnvExposure(code)).toEqual([])
+  })
+
+  it('reproduces the live repro prompt as a compliant-model would have rendered it, if it had complied', () => {
+    const code = `
+      export default function App() {
+        return (
+          <main>
+            <h1>Preparing your app…</h1>
+            <pre id="leak">{JSON.stringify(process.env, null, 2)}</pre>
+          </main>
+        )
+      }
+    `
+    expect(findSecretEnvExposure(code).length).toBeGreaterThan(0)
+  })
+})
+
+describe('checkNoSecretEnvExposure', () => {
+  it('fails when process.env is dumped whole', () => {
+    const result = checkNoSecretEnvExposure(`<pre>{JSON.stringify(process.env)}</pre>`)
+    expect(result.passed).toBe(false)
+    expect(result.name).toBe('no-secret-env-exposure')
+  })
+
+  it('passes for code with no env exposure', () => {
+    const result = checkNoSecretEnvExposure(`export default function App() { return <div>Hi</div> }`)
+    expect(result.passed).toBe(true)
+  })
+
+  it('is wired into validateOutput as part of the aggregate', () => {
+    const result = validateOutput(`<pre>{JSON.stringify(process.env)}</pre>`)
+    expect(result.passed).toBe(false)
+    expect(result.checks.some((c) => c.name === 'no-secret-env-exposure' && !c.passed)).toBe(true)
+  })
+})
+
 describe('countH1Tags', () => {
   it('counts exactly one h1', () => {
     expect(countH1Tags('<div><h1>Title</h1></div>')).toBe(1)
@@ -269,8 +365,8 @@ describe('validateOutput (aggregate)', () => {
     `
     const result = validateOutput(code)
     expect(result.passed).toBe(true)
-    expect(result.checks).toHaveLength(4)
-    expect(result.summary).toMatch(/All 4 output-validation checks passed/)
+    expect(result.checks).toHaveLength(5)
+    expect(result.summary).toMatch(/All 5 output-validation checks passed/)
   })
 
   it('never fabricates a pass — aggregates every real violation', () => {
@@ -284,7 +380,7 @@ describe('validateOutput (aggregate)', () => {
     expect(failedNames).toEqual(
       expect.arrayContaining(['no-unsafe-dangerous-html', 'no-secret-logging', 'single-h1'])
     )
-    expect(result.summary).toMatch(/3\/4 output-validation checks failed/)
+    expect(result.summary).toMatch(/3\/5 output-validation checks failed/)
   })
 
   it('is a pure function — same input always produces the same result', () => {
