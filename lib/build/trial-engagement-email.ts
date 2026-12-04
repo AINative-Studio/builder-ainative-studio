@@ -36,6 +36,7 @@
 
 import { listVisitors, type VisitorEntry } from '@/lib/build/visitor-metrics'
 import { listWaitlist, type WaitlistEntry } from '@/lib/build/waitlist-metrics'
+import { wrapBrandedEmailHtml, wrapBrandedEmailText } from '@/lib/build/email-chrome'
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || 'https://builder.ainative.studio'
 
@@ -48,6 +49,22 @@ export function ctaUrl(slug: string): string {
   u.searchParams.set('utm_source', 'trial_engagement')
   u.searchParams.set('utm_medium', 'email')
   u.searchParams.set('utm_campaign', 'daily_activity')
+  return u.toString()
+}
+
+/**
+ * Opt-out link for this daily send (#11174). Keyed by company SLUG, not
+ * email — the real suppression check the cron honors
+ * (app/api/cron/trial-engagement/route.ts's `verified.commsOptOut`) is a
+ * per-company flag on the app registry (setAppCommsOptOut), not a separate
+ * per-email log like winback's own `builder_emails` table. Routes to this
+ * same cron endpoint's own unauthenticated `?unsubscribe=<slug>` handler —
+ * mirrors winback's established "unsubscribe is allowed without the cron
+ * secret, because a real user clicks it from the email" pattern.
+ */
+export function unsubscribeUrl(slug: string): string {
+  const u = new URL(`${APP_URL}/api/cron/trial-engagement`)
+  u.searchParams.set('unsubscribe', slug)
   return u.toString()
 }
 
@@ -100,9 +117,15 @@ function escapeHtml(s: string): string {
  * honest "nothing new today" line, never a fabricated/generic status (#1607's
  * confirmed honesty rule). Cody's voice (◇, first-person, Modernist plain),
  * matching winback-email.ts's established template conventions.
+ *
+ * #11174: wrapped in the shared branded chrome (logo/header, footer with
+ * legal entity + postal address, real unsubscribe link) instead of a bare
+ * unbranded monospace div — this was the exact "Daily activity" send
+ * reviewed in that issue.
  */
 export function renderTrialEngagementEmail(t: TrialEngagementTarget): { subject: string; html: string; text: string } {
   const cta = ctaUrl(t.slug)
+  const unsub = unsubscribeUrl(t.slug)
   const { newSignups, newVisits } = t.activity
   const hasActivity = newSignups > 0 || newVisits > 0
 
@@ -123,22 +146,29 @@ export function renderTrialEngagementEmail(t: TrialEngagementTarget): { subject:
     ? `${t.companyName} picked up ${activityLine} in the last day. It's real — your app is live and working right now.`
     : `No new activity for ${t.companyName} in the last day. Your app is still live and collecting real data whenever someone visits.`
 
-  const text = [
-    bodyLine,
-    ``,
-    `See it live: ${cta}`,
-    ``,
-    `This trial is running on a renewed, free key — when you're ready, upgrading keeps it running without any usage limit.`,
-    ``,
-    `— Cody`,
-  ].join('\n')
+  const text = wrapBrandedEmailText({
+    bodyText: [
+      bodyLine,
+      ``,
+      `See it live: ${cta}`,
+      ``,
+      `This trial is running on a renewed, free key — when you're ready, upgrading keeps it running without any usage limit.`,
+      ``,
+      `— Cody`,
+    ].join('\n'),
+    unsubscribeUrl: unsub,
+  })
 
-  const html = `<div style="font-family:'IBM Plex Mono',ui-monospace,monospace;max-width:520px;margin:0 auto;color:#141414;line-height:1.55">
+  const html = wrapBrandedEmailHtml({
+    preheader: hasActivity ? `${t.companyName}: ${activityLine} today` : `${t.companyName} — nothing new today`,
+    unsubscribeUrl: unsub,
+    bodyHtml: `<div style="font-family:'IBM Plex Mono',ui-monospace,monospace;color:#141414;line-height:1.55">
   <p style="font-size:15px">${escapeHtml(bodyLine)}</p>
   <p style="margin:28px 0"><a href="${cta}" style="background:#ec3013;color:#fff;padding:12px 20px;text-decoration:none;font-weight:600;border-radius:0;display:inline-block">See it live →</a></p>
   <p style="font-size:14px;color:#555">This trial is running on a renewed, free key — when you're ready, upgrading keeps it running without any usage limit.</p>
   <p style="font-size:15px">— Cody</p>
-</div>`
+</div>`,
+  })
 
   return { subject, html, text }
 }

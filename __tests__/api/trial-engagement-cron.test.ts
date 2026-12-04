@@ -25,6 +25,7 @@ const h = vi.hoisted(() => ({
     verified: true,
   })),
   setAppLastTrialEngagementEmailAt: vi.fn<(slug: string, at: string) => Promise<boolean>>(async () => true),
+  setAppCommsOptOut: vi.fn<(slug: string, optOut: boolean) => Promise<boolean>>(async () => true),
   computeTrialActivitySince: vi.fn<(projectId: string, sinceIso: string) => Promise<{ newSignups: number; newVisits: number }>>(
     async () => ({ newSignups: 0, newVisits: 0 }),
   ),
@@ -41,6 +42,7 @@ vi.mock('@/lib/build/app-registry', () => ({
   resolveApp: h.resolveApp,
   resolveAppVerified: h.resolveAppVerified,
   setAppLastTrialEngagementEmailAt: h.setAppLastTrialEngagementEmailAt,
+  setAppCommsOptOut: h.setAppCommsOptOut,
 }))
 vi.mock('@/lib/build/trial-engagement-email', async () => {
   const actual = await vi.importActual<typeof import('@/lib/build/trial-engagement-email')>('@/lib/build/trial-engagement-email')
@@ -77,6 +79,7 @@ beforeEach(() => {
   h.resolveApp.mockResolvedValue(null)
   h.resolveAppVerified.mockImplementation(async (slug: string) => ({ entry: await h.resolveApp(slug), verified: true }))
   h.setAppLastTrialEngagementEmailAt.mockResolvedValue(true)
+  h.setAppCommsOptOut.mockResolvedValue(true)
   h.computeTrialActivitySince.mockResolvedValue({ newSignups: 0, newVisits: 0 })
   h.sendViaResend.mockResolvedValue({ ok: true, id: 'email-1' })
 })
@@ -251,6 +254,31 @@ describe('GET /api/cron/trial-engagement (#1607)', () => {
     const body = await res.json()
     expect(body.total).toBe(0)
     expect(h.sendViaResend).not.toHaveBeenCalled()
+  })
+})
+
+describe('GET /api/cron/trial-engagement — unsubscribe (#11174)', () => {
+  it('opts a company out via setAppCommsOptOut WITHOUT requiring the cron secret (a real user clicks this from the email)', async () => {
+    delete (process.env as any).CRON_SECRET
+    const res: any = await GET(req('https://builder.ainative.studio/api/cron/trial-engagement?unsubscribe=acme'))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body).toMatchObject({ ok: true, unsubscribed: 'acme', applied: true })
+    expect(h.setAppCommsOptOut).toHaveBeenCalledWith('acme', true)
+    expect(h.listRenewedTrialProjectIds).not.toHaveBeenCalled() // never runs the sweep on an unsubscribe hit
+  })
+
+  it('still honors the secret-gated sweep when NOT an unsubscribe request', async () => {
+    const res: any = await GET(req('https://builder.ainative.studio/api/cron/trial-engagement'))
+    expect(res.status).toBe(401)
+    expect(h.setAppCommsOptOut).not.toHaveBeenCalled()
+  })
+
+  it('reports applied:false honestly (never fabricates success) when the slug is not registered', async () => {
+    h.setAppCommsOptOut.mockResolvedValue(false)
+    const res: any = await GET(req('https://builder.ainative.studio/api/cron/trial-engagement?unsubscribe=unknown-slug'))
+    const body = await res.json()
+    expect(body).toMatchObject({ ok: true, unsubscribed: 'unknown-slug', applied: false })
   })
 })
 

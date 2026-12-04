@@ -30,6 +30,7 @@
  */
 
 import { sendViaResend } from '@/lib/build/resend-client'
+import { wrapBrandedEmailHtml, wrapBrandedEmailText } from '@/lib/build/email-chrome'
 
 const FROM_DOMAIN = process.env.COMPANY_EMAIL_FROM_DOMAIN || 'noreply@ainative.studio'
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || 'https://builder.ainative.studio'
@@ -91,35 +92,48 @@ export async function sendCompanyEmail(
  * founder's own "Provision cloud" click. This email must never claim the
  * permanent backend is live at signup — that exact class of overclaim was
  * #748's root cause and must not be reintroduced here.
+ *
+ * #11174: wrapped in the shared branded chrome (logo/header, footer with
+ * legal entity + postal address) instead of a bare unbranded monospace div.
+ * No unsubscribe link here — this is a one-shot transactional confirmation
+ * tied to the founder's own just-completed registration action, not a
+ * recurring/marketing send, so there is nothing to opt out of (matching the
+ * chrome's own documented behavior: omit, not a dead link, when there is no
+ * real unsubscribe target).
  */
 export function renderWelcomeEmail(companyName: string, slug: string): { subject: string; html: string; text: string } {
   const previewUrl = `${APP_URL}/build/${slug}`
   const subject = `${companyName} is live — here's what happens next`
-  const text = [
-    `Hey — Cody here. I just finished building ${companyName}, and it's live right now as a working preview:`,
-    ``,
-    previewUrl,
-    ``,
-    `That preview is a real, interactive app — create/read/update/delete and search all work through the ` +
-      `platform's data layer already, not a mockup. What's still ahead is the permanent, production side: your ` +
-      `own dedicated cloud project, real user authentication, and (if you want one) a custom domain. That kicks ` +
-      `off automatically as you keep using the dashboard, or you can trigger it yourself any time from ` +
-      `"Provision cloud" on your dashboard.`,
-    ``,
-    `From here, I keep working on ${companyName} in the background — a nightly loop that picks up backlog items ` +
-      `on their own, and once you're enrolled you'll start getting a daily standup email from me with what moved.`,
-    ``,
-    `Come back to your dashboard any time: ${previewUrl}`,
-    ``,
-    `— Cody`,
-  ].join('\n')
-  const html = `<div style="font-family:'IBM Plex Mono',ui-monospace,monospace;max-width:520px;margin:0 auto;color:#141414;line-height:1.55">
+  const text = wrapBrandedEmailText({
+    bodyText: [
+      `Hey — Cody here. I just finished building ${companyName}, and it's live right now as a working preview:`,
+      ``,
+      previewUrl,
+      ``,
+      `That preview is a real, interactive app — create/read/update/delete and search all work through the ` +
+        `platform's data layer already, not a mockup. What's still ahead is the permanent, production side: your ` +
+        `own dedicated cloud project, real user authentication, and (if you want one) a custom domain. That kicks ` +
+        `off automatically as you keep using the dashboard, or you can trigger it yourself any time from ` +
+        `"Provision cloud" on your dashboard.`,
+      ``,
+      `From here, I keep working on ${companyName} in the background — a nightly loop that picks up backlog items ` +
+        `on their own, and once you're enrolled you'll start getting a daily standup email from me with what moved.`,
+      ``,
+      `Come back to your dashboard any time: ${previewUrl}`,
+      ``,
+      `— Cody`,
+    ].join('\n'),
+  })
+  const html = wrapBrandedEmailHtml({
+    preheader: `${companyName} is live — here's what happens next`,
+    bodyHtml: `<div style="font-family:'IBM Plex Mono',ui-monospace,monospace;color:#141414;line-height:1.55">
   <p style="font-size:15px">Hey — Cody here. I just finished building <strong>${escapeHtml(companyName)}</strong>, and it's live right now as a working preview.</p>
   <p style="margin:24px 0"><a href="${previewUrl}" style="background:#ec3013;color:#fff;padding:12px 20px;text-decoration:none;font-weight:600;border-radius:0;display:inline-block">Open ${escapeHtml(companyName)} →</a></p>
   <p style="font-size:15px">That preview is a real, interactive app — create/read/update/delete and search all work through the platform's data layer already, not a mockup. What's still ahead is the permanent, production side: your own dedicated cloud project, real user authentication, and (if you want one) a custom domain. That kicks off automatically as you keep using the dashboard, or you can trigger it yourself any time from "Provision cloud" on your dashboard.</p>
   <p style="font-size:15px">From here, I keep working on ${escapeHtml(companyName)} in the background — a nightly loop that picks up backlog items on their own, and once you're enrolled you'll start getting a daily standup email from me with what moved.</p>
   <p style="font-size:15px">— Cody</p>
-</div>`
+</div>`,
+  })
   return { subject, html, text }
 }
 

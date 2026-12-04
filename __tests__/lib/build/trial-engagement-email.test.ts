@@ -13,7 +13,8 @@ const h = vi.hoisted(() => ({
 vi.mock('@/lib/build/waitlist-metrics', () => ({ listWaitlist: h.listWaitlist }))
 vi.mock('@/lib/build/visitor-metrics', () => ({ listVisitors: h.listVisitors }))
 
-import { computeTrialActivitySince, renderTrialEngagementEmail, ctaUrl } from '@/lib/build/trial-engagement-email'
+import { computeTrialActivitySince, renderTrialEngagementEmail, ctaUrl, unsubscribeUrl } from '@/lib/build/trial-engagement-email'
+import { AINATIVE_POSTAL_ADDRESS } from '@/lib/build/email-chrome'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -119,5 +120,33 @@ describe('renderTrialEngagementEmail', () => {
     })
     expect(html).not.toContain('<script>Acme</script>')
     expect(html).toContain('&lt;script&gt;')
+  })
+
+  // #11174: Builder transactional email had no branding -- no logo/header/
+  // footer, no unsubscribe link, no postal address. These assert the fix.
+  it('carries the shared branded chrome: BUILDER wordmark, legal entity, and postal address', () => {
+    const { html, text } = renderTrialEngagementEmail({
+      email: 'f@x.com', slug: 'acme', companyName: 'Acme', activity: { newSignups: 0, newVisits: 0 },
+    })
+    expect(html).toContain('BUILDER')
+    expect(html).toContain('AI Native Lab, Inc.')
+    expect(html).toContain(AINATIVE_POSTAL_ADDRESS)
+    expect(text).toContain('AI Native Lab, Inc.')
+    expect(text).toContain(AINATIVE_POSTAL_ADDRESS)
+  })
+
+  it('includes a real unsubscribe link keyed by company slug, in both html and text', () => {
+    const { html, text } = renderTrialEngagementEmail({
+      email: 'f@x.com', slug: 'acme', companyName: 'Acme', activity: { newSignups: 0, newVisits: 0 },
+    })
+    const expected = unsubscribeUrl('acme')
+    expect(html).toContain(expected)
+    expect(text).toContain(expected)
+  })
+
+  it('unsubscribeUrl routes to this cron\'s own slug-keyed opt-out, not the winback email-keyed one', () => {
+    const url = unsubscribeUrl('acme')
+    expect(url).toContain('/api/cron/trial-engagement')
+    expect(url).toContain('unsubscribe=acme')
   })
 })

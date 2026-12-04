@@ -8,6 +8,7 @@ vi.mock('@/lib/build/app-registry', () => ({
 
 import { selectDormantOwners, renderWinbackEmail, ctaUrl } from '@/lib/growth/winback-email'
 import type { AppEntry } from '@/lib/build/app-registry'
+import { AINATIVE_POSTAL_ADDRESS } from '@/lib/build/email-chrome'
 
 const NOW = new Date('2026-08-28T00:00:00Z').getTime()
 const DAY = 24 * 60 * 60 * 1000
@@ -96,5 +97,16 @@ describe('renderWinbackEmail (#344)', () => {
   it("uses Cody's plain voice — no hype exclamation marks in the body copy", () => {
     const { text } = renderWinbackEmail(t)
     expect(text).not.toContain('!')
+  })
+
+  // #11174: Builder transactional email had no branding -- these assert the
+  // shared chrome (logo/header, legal entity, postal address) is now applied.
+  it('carries the shared branded chrome: BUILDER wordmark, legal entity, and postal address', () => {
+    const { html, text } = renderWinbackEmail(t)
+    expect(html).toContain('BUILDER')
+    expect(html).toContain('AI Native Lab, Inc.')
+    expect(html).toContain(AINATIVE_POSTAL_ADDRESS)
+    expect(text).toContain('AI Native Lab, Inc.')
+    expect(text).toContain(AINATIVE_POSTAL_ADDRESS)
   })
 })

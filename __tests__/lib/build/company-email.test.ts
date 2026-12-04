@@ -145,6 +145,19 @@ describe('renderWelcomeEmail (#758)', () => {
     const { html } = renderWelcomeEmail('Acme <script>alert(1)</script>', 'acme')
     expect(html).not.toContain('<script>alert(1)</script>')
   })
+
+  // #11174: Builder transactional email had no branding -- these assert the
+  // shared chrome (logo/header, legal entity, postal address) is now applied.
+  it('carries the shared branded chrome: BUILDER wordmark, legal entity, and postal address', async () => {
+    const { renderWelcomeEmail } = await import('@/lib/build/company-email')
+    const { AINATIVE_POSTAL_ADDRESS } = await import('@/lib/build/email-chrome')
+    const { html, text } = renderWelcomeEmail('Acme Robotics', 'acme-robotics')
+    expect(html).toContain('BUILDER')
+    expect(html).toContain('AI Native Lab, Inc.')
+    expect(html).toContain(AINATIVE_POSTAL_ADDRESS)
+    expect(text).toContain('AI Native Lab, Inc.')
+    expect(text).toContain(AINATIVE_POSTAL_ADDRESS)
+  })
 })
 
 describe('sendWelcomeEmail (#758)', () => {

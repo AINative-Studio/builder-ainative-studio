@@ -20,7 +20,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { listAllAppsWithStatus, resolveAppVerified, setAppLastTrialEngagementEmailAt, type AppEntry } from '@/lib/build/app-registry'
+import { listAllAppsWithStatus, resolveAppVerified, setAppCommsOptOut, setAppLastTrialEngagementEmailAt, type AppEntry } from '@/lib/build/app-registry'
 import { listRenewedTrialProjectIds } from '@/lib/build/company-zerodb-credentials'
 import { computeTrialActivitySince, renderTrialEngagementEmail } from '@/lib/build/trial-engagement-email'
 import { sendViaResend } from '@/lib/build/resend-client'
@@ -147,6 +147,19 @@ export async function runTrialEngagementSweep(opts: { dryRun: boolean }): Promis
 }
 
 export async function GET(request: NextRequest) {
+  const url = new URL(request.url)
+
+  // Unsubscribe link (#11174) — no secret required (a real user clicks this
+  // from the email footer). Mirrors /api/cron/winback's own unauthenticated
+  // `?unsubscribe=` handler. Keyed by company SLUG, not email: this cron's
+  // real suppression check (below, `verified.commsOptOut`) reads the
+  // per-company flag set by setAppCommsOptOut, not a separate per-email log.
+  const unsubscribeSlug = url.searchParams.get('unsubscribe')
+  if (unsubscribeSlug) {
+    const didOptOut = await setAppCommsOptOut(unsubscribeSlug, true).catch(() => false)
+    return NextResponse.json({ ok: true, unsubscribed: unsubscribeSlug, applied: didOptOut })
+  }
+
   const authHeader = request.headers.get('authorization')
   const cronSecret = process.env.CRON_SECRET
   if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
@@ -157,7 +170,6 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const url = new URL(request.url)
   const send = url.searchParams.get('send') === 'true'
 
   try {

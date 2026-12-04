@@ -15,6 +15,7 @@
 import { listAllApps, type AppEntry } from '@/lib/build/app-registry'
 import { getAinativeApiKey } from '@/lib/build/env-keys'
 import { sendViaResend as sendViaResendShared } from '@/lib/build/resend-client'
+import { wrapBrandedEmailHtml, wrapBrandedEmailText } from '@/lib/build/email-chrome'
 
 const AINATIVE_API = process.env.AINATIVE_API_URL || 'https://api.ainative.studio'
 const API_KEY = getAinativeApiKey()
@@ -177,32 +178,45 @@ function unsubUrl(email: string): string {
   return u.toString()
 }
 
+/**
+ * #11174: wrapped in the shared branded chrome (logo/header, footer with
+ * legal entity + postal address) instead of a bare unbranded monospace div.
+ * The in-body unsubscribe line/link stays — it reads naturally next to the
+ * copy explaining why they got this email — and the chrome ALSO carries a
+ * footer-level UNSUBSCRIBE link for consistency with Builder's other
+ * branded sends.
+ */
 export function renderWinbackEmail(t: WinbackTarget): { subject: string; html: string; text: string } {
   const cta = ctaUrl(t.slug)
   const unsub = unsubUrl(t.email)
   const subject = `◇ ${t.companyName} is still here when you're ready`
   const line = t.tagline ? ` — ${t.tagline}` : ''
-  const text = [
-    `Remember ${t.companyName}${line}?`,
-    ``,
-    `You started something. It's saved exactly where you left it, and your build allowance has refreshed — so there's room to pick it back up whenever it suits you.`,
-    ``,
-    `Jump back in: ${cta}`,
-    ``,
-    `No pressure. When you're ready to share it, publishing your company is free.`,
-    ``,
-    `— Cody`,
-    ``,
-    `Unsubscribe: ${unsub}`,
-  ].join('\n')
-  const html = `<div style="font-family:'IBM Plex Mono',ui-monospace,monospace;max-width:520px;margin:0 auto;color:#141414;line-height:1.55">
+  const text = wrapBrandedEmailText({
+    bodyText: [
+      `Remember ${t.companyName}${line}?`,
+      ``,
+      `You started something. It's saved exactly where you left it, and your build allowance has refreshed — so there's room to pick it back up whenever it suits you.`,
+      ``,
+      `Jump back in: ${cta}`,
+      ``,
+      `No pressure. When you're ready to share it, publishing your company is free.`,
+      ``,
+      `— Cody`,
+    ].join('\n'),
+    unsubscribeUrl: unsub,
+  })
+  const html = wrapBrandedEmailHtml({
+    preheader: `Remember ${t.companyName}${line}?`,
+    unsubscribeUrl: unsub,
+    bodyHtml: `<div style="font-family:'IBM Plex Mono',ui-monospace,monospace;color:#141414;line-height:1.55">
   <p style="font-size:15px">Remember <strong>${escapeHtml(t.companyName)}</strong>${line ? ' — ' + escapeHtml(t.tagline || '') : ''}?</p>
   <p style="font-size:15px">You started something. It's saved exactly where you left it, and your build allowance has refreshed — so there's room to pick it back up whenever it suits you.</p>
   <p style="margin:28px 0"><a href="${cta}" style="background:#ec3013;color:#fff;padding:12px 20px;text-decoration:none;font-weight:600;border-radius:0;display:inline-block">Jump back in →</a></p>
   <p style="font-size:14px;color:#555">No pressure. When you're ready to share it, publishing your company is free.</p>
   <p style="font-size:15px">— Cody</p>
   <p style="font-size:11px;color:#999;margin-top:32px">You're getting this because you built a company on AINative Builder. <a href="${unsub}" style="color:#999">Unsubscribe</a>.</p>
-</div>`
+</div>`,
+  })
   return { subject, html, text }
 }
 
