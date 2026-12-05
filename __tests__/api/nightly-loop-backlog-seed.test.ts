@@ -530,4 +530,55 @@ describe('GET /api/build/nightly-loop — backlog task seeding (#898)', () => {
       )
     })
   })
+
+  /**
+   * #2325 — runTaskResolutions() was given only the route-wide `deadline`
+   * (the shared 210s budget), never anything derived from this company's
+   * OWN, much tighter companyTimeoutMs() ceiling (#2223's
+   * runCompanyWithTimeout, racing independently alongside runForCompany).
+   * That let a task be admitted into raceTaskResolution() with its full 90s
+   * internal safety net still assumed available, even when the outer
+   * per-company timeout — already ticking since before any of this
+   * company's work started — had far less than that left to give. These
+   * tests prove runForCompany() now passes runTaskResolutions() whichever
+   * deadline is tighter: the route's, or this company's own ceiling.
+   */
+  describe('#2325 — task admission respects the tighter per-company ceiling, not just the route deadline', () => {
+    afterEach(() => {
+      delete process.env.NIGHTLY_COMPANY_TIMEOUT_MS
+    })
+
+    it('caps the deadline passed to runTaskResolutions at this company\'s own (tighter) ceiling', async () => {
+      process.env.NIGHTLY_COMPANY_TIMEOUT_MS = '5000' // far tighter than the ~210s route budget
+      const before = Date.now()
+
+      const res = await GET(req())
+      expect(res.status).toBe(200)
+
+      expect(h.runTaskResolutions).toHaveBeenCalledTimes(1)
+      const effectiveDeadline = h.runTaskResolutions.mock.calls[0][3]
+      expect(typeof effectiveDeadline).toBe('number')
+
+      // Tight bound around now + companyTimeoutMs(), NOT anywhere near the
+      // route's own ~210s-out deadline.
+      expect(effectiveDeadline).toBeGreaterThanOrEqual(before + 5000 - 1000)
+      expect(effectiveDeadline).toBeLessThan(before + 5000 + 5000)
+    })
+
+    it('uses the route deadline instead when this company\'s own ceiling is the looser of the two', async () => {
+      // Default companyTimeoutMs() (90s) is far looser than this run's
+      // deliberately tiny route-wide budget — Math.min should pick the
+      // route's deadline here, not the company's.
+      process.env.NIGHTLY_LOOP_BUDGET_MS = '3000'
+      const before = Date.now()
+
+      const res = await GET(req())
+      expect(res.status).toBe(200)
+
+      const effectiveDeadline = h.runTaskResolutions.mock.calls[0][3]
+      expect(effectiveDeadline).toBeGreaterThanOrEqual(before + 3000 - 1000)
+      expect(effectiveDeadline).toBeLessThan(before + 3000 + 5000)
+      delete process.env.NIGHTLY_LOOP_BUDGET_MS
+    })
+  })
 })
