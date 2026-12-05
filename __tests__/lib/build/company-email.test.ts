@@ -137,7 +137,12 @@ describe('renderWelcomeEmail (#758)', () => {
     const { renderWelcomeEmail } = await import('@/lib/build/company-email')
     const { text } = renderWelcomeEmail('Acme Robotics', 'acme-robotics')
     expect(text).toMatch(/Cody here/i)
-    expect(text.trim().endsWith('— Cody')).toBe(true)
+    // core#11174: the branded shell now appends a CTA link + footer (logo,
+    // legal entity, postal address) after the body copy, so "— Cody" signs
+    // off the BODY rather than being the literal last characters of the
+    // whole text/plain part — the body-to-footer transition itself is the
+    // branding fix this email needed.
+    expect(text).toMatch(/— Cody\s*\n/)
   })
 
   it('escapes HTML-unsafe characters in the company name', async () => {
