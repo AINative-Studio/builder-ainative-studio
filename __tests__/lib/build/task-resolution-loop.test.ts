@@ -33,6 +33,7 @@ import {
   TASK_LIMIT_BY_TIER,
   FREE_TIER_TASK_LIMIT,
   isStaleInProgress,
+  hasBeenAttempted,
 } from '@/lib/build/task-resolution-loop'
 import type { BuildTask } from '@/lib/build/task-store'
 
@@ -116,6 +117,34 @@ describe('runTaskResolutions (#433)', () => {
     h.resolveTask.mockResolvedValue({ ok: true, stage: 'completed' })
     await runTaskResolutions('a::b', 'my-co')
     expect(h.resolveTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'older' }), 'my-co')
+  })
+
+  it('#2291 — a never-attempted task is selected over an older task that has already been attempted and deferred back to todo, even though the deferred one is FIFO-older', async () => {
+    h.listTasks.mockResolvedValue([
+      // Already attempted at least once (updatedAt moved past createdAt —
+      // e.g. a prior night's Gitea-400 "Stuck" defer) — FIFO-oldest, but
+      // must not win the single free-tier slot over fresh work.
+      task({ id: 'stuck-oldest', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' }),
+      // Never attempted — createdAt === updatedAt — filed 14 days later but
+      // must go first per #2291.
+      task({ id: 'fresh-newer', createdAt: '2026-01-15T00:00:00.000Z', updatedAt: '2026-01-15T00:00:00.000Z' }),
+    ])
+    h.resolveTask.mockResolvedValue({ ok: true, stage: 'completed' })
+    await runTaskResolutions('a::b', 'my-co')
+    expect(h.resolveTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'fresh-newer' }), 'my-co')
+    expect(h.resolveTask).not.toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'stuck-oldest' }), 'my-co')
+  })
+
+  it('#2291 — still retries an already-attempted task when every fresh task has already had a turn this run (capacity left over)', async () => {
+    h.listTasks.mockResolvedValue([
+      task({ id: 'stuck-oldest', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' }),
+      task({ id: 'fresh-newer', createdAt: '2026-01-15T00:00:00.000Z', updatedAt: '2026-01-15T00:00:00.000Z' }),
+    ])
+    h.resolveTask.mockResolvedValue({ ok: true, stage: 'completed' })
+    const res = await runTaskResolutions('a::b', 'my-co', 'starter') // limit 3 — both fit
+    expect(res.attempted).toBe(2)
+    expect(h.resolveTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'fresh-newer' }), 'my-co')
+    expect(h.resolveTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'stuck-oldest' }), 'my-co')
   })
 
   it('never throws when listing tasks fails', async () => {
@@ -544,6 +573,28 @@ describe('runTaskResolutions with a resolved plan tier (#908)', () => {
  * isStaleInProgress()/the reap step in runTaskResolutions() recover it to a
  * real, honest `failed` row instead.
  */
+describe('hasBeenAttempted (#2291 — FIFO starvation signal)', () => {
+  it('is false when createdAt and updatedAt are equal (never attempted)', () => {
+    expect(hasBeenAttempted({ createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' })).toBe(false)
+  })
+
+  it('is true when updatedAt is after createdAt (at least one defer write happened)', () => {
+    expect(hasBeenAttempted({ createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' })).toBe(true)
+  })
+
+  it('is false when updatedAt is missing (treated as never attempted, never wrongly deprioritized)', () => {
+    expect(hasBeenAttempted({ createdAt: '2026-01-01T00:00:00.000Z', updatedAt: undefined as unknown as string })).toBe(false)
+  })
+
+  it('is false when createdAt is missing (cannot compare, never wrongly deprioritized)', () => {
+    expect(hasBeenAttempted({ createdAt: undefined as unknown as string, updatedAt: '2026-01-01T00:00:00.000Z' })).toBe(false)
+  })
+
+  it('is false when updatedAt is unexpectedly before createdAt (malformed data, never wrongly deprioritized)', () => {
+    expect(hasBeenAttempted({ createdAt: '2026-01-02T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' })).toBe(false)
+  })
+})
+
 describe('isStaleInProgress (orphaned in_progress recovery)', () => {
   it('is false for a non-in_progress task regardless of age', () => {
     expect(isStaleInProgress(task({ stage: 'todo', updatedAt: '2000-01-01T00:00:00.000Z' }))).toBe(false)
