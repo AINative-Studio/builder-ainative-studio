@@ -33,6 +33,7 @@ import {
   TASK_LIMIT_BY_TIER,
   FREE_TIER_TASK_LIMIT,
   isStaleInProgress,
+  MAX_REAP_RETRIES,
 } from '@/lib/build/task-resolution-loop'
 import type { BuildTask } from '@/lib/build/task-store'
 
@@ -576,14 +577,32 @@ describe('isStaleInProgress (orphaned in_progress recovery)', () => {
 })
 
 describe('runTaskResolutions reaps orphaned in_progress tasks', () => {
-  it('resets a stale in_progress task to failed with an honest reason, and never resolves it', async () => {
+  it('requeues a stale in_progress task to todo with an honest reason, and does not resolve it in the same run', async () => {
     const stale = task({ id: 'stuck', stage: 'in_progress', updatedAt: '2000-01-01T00:00:00.000Z' })
     h.listTasks.mockResolvedValue([stale])
     const res = await runTaskResolutions('a::b', 'my-co')
     expect(res).toEqual({ attempted: 0, completed: 0, merged: 0, redeployed: 0, reaped: 1, completedNoCoverage: 0, deferred: 0 })
     expect(h.updateTask).toHaveBeenCalledWith('a::b', 'stuck', expect.objectContaining({
-      stage: 'failed',
+      stage: 'todo',
+      retryCount: 1,
       output: expect.stringMatching(/interrupted/i),
+    }))
+    expect(h.resolveTask).not.toHaveBeenCalled()
+  })
+
+  it('gives up for good once a reaped task has already been requeued MAX_REAP_RETRIES times', async () => {
+    const poison = task({
+      id: 'poison',
+      stage: 'in_progress',
+      updatedAt: '2000-01-01T00:00:00.000Z',
+      retryCount: MAX_REAP_RETRIES,
+    })
+    h.listTasks.mockResolvedValue([poison])
+    const res = await runTaskResolutions('a::b', 'my-co')
+    expect(res).toEqual({ attempted: 0, completed: 0, merged: 0, redeployed: 0, reaped: 1, completedNoCoverage: 0, deferred: 0 })
+    expect(h.updateTask).toHaveBeenCalledWith('a::b', 'poison', expect.objectContaining({
+      stage: 'failed',
+      output: expect.stringMatching(/already been re-queued/i),
     }))
     expect(h.resolveTask).not.toHaveBeenCalled()
   })
@@ -649,7 +668,7 @@ describe('runTaskResolutions reaps orphaned in_progress tasks', () => {
     expect(h.updateTask).toHaveBeenCalledWith(
       'admin@ainative.studio::wrench',
       'wrench-nightly',
-      expect.objectContaining({ stage: 'failed' }),
+      expect.objectContaining({ stage: 'todo' }),
     )
   })
 })

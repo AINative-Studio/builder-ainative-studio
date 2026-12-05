@@ -151,6 +151,16 @@ export interface BuildTask {
    * `null`/absent for a non-`completed` task.
    */
   completionKind?: 'shipped' | 'decomposed' | null
+  /**
+   * How many times task-resolution-loop.ts's stale-`in_progress` reaper has
+   * already requeued this task back to `todo` after finding it orphaned by
+   * a killed/crashed resolution run (see `isStaleInProgress`). `null`/absent
+   * (treated as 0) for a task that has never been reaped. Bounds the
+   * requeue so a row that reliably crashes the resolution process every
+   * time (a poison task) eventually lands on a terminal `failed` instead of
+   * being requeued forever with no operator signal.
+   */
+  retryCount?: number | null
   /** ISO timestamp created. */
   createdAt: string
   /** ISO timestamp last updated (stage change, output). */
@@ -372,6 +382,12 @@ export function coerceTask(raw: any, scopeKey = ''): BuildTask | null {
           ? rd.giteaBranch
           : null,
     giteaSynthetic: Boolean(rd.gitea_synthetic ?? rd.giteaSynthetic),
+    retryCount:
+      typeof rd.retry_count === 'number'
+        ? rd.retry_count
+        : typeof rd.retryCount === 'number'
+          ? rd.retryCount
+          : null,
     createdAt,
     updatedAt: String(rd.updated_at || rd.updatedAt || createdAt),
   }
@@ -740,6 +756,8 @@ export async function updateTask(
     giteaIssueNumber?: number | null
     /** #1086 — set/refresh the Gitea branch backing this row. */
     giteaBranch?: string | null
+    /** How many times the stale-in_progress reaper has requeued this row (see BuildTask.retryCount). */
+    retryCount?: number | null
   },
 ): Promise<boolean> {
   if (!scopeKey || !id) return false
@@ -749,6 +767,7 @@ export async function updateTask(
   if (patch.taskId !== undefined) patchFields.task_id = patch.taskId
   if (patch.giteaIssueNumber !== undefined) patchFields.gitea_issue_number = patch.giteaIssueNumber
   if (patch.giteaBranch !== undefined) patchFields.gitea_branch = patch.giteaBranch
+  if (patch.retryCount !== undefined) patchFields.retry_count = patch.retryCount
   // Nothing to change beyond the timestamp → treat as a no-op success.
   if (Object.keys(patchFields).length === 1) return true
   try {
