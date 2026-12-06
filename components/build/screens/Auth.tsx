@@ -14,6 +14,7 @@ import { decideLimitAction } from '@/lib/build/value-moment'
 import { toE164 } from '@/lib/build/phone'
 import { TurnstileWidget } from '@/components/turnstile-widget'
 import { getOrCreateAnonDraftToken } from '@/lib/build/anon-draft-token'
+import { fetchCurrentTermsVersion } from '@/lib/build/terms'
 
 export function BrandPanel() {
   return (
@@ -89,6 +90,15 @@ export function Auth({ mode }: { mode: Extract<Screen, 'login' | 'signup' | 'for
   // present, same as phoneVerified above.
   const [turnstileToken, setTurnstileToken] = useState('')
   const turnstileRequired = Boolean(process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY)
+  // Refs #2368, core#11496: affirmative Terms/Privacy acceptance, signup only.
+  // Unchecked by default — a pre-checked box makes the affirmative act a
+  // fiction, which is the defect core#11496 was filed to fix. The VERSION comes
+  // from core (GET /api/v1/public/terms/current), never a constant here: core
+  // rejects a stale terms_version with TERMS_VERSION_STALE, so a hardcoded
+  // string would break every signup the day legal publishes a new version while
+  // meanwhile recording consent to a document nobody was shown.
+  const [acceptedTerms, setAcceptedTerms] = useState(false)
+  const [termsVersion, setTermsVersion] = useState<string | null>(null)
   // #944 Part 2 — mobile-first phone-primary login/signup. Fully separate
   // from the phone/verifyPhone/phoneVerified state above (#734's optional
   // verification add-on on the email/password path) — this is a parallel,
@@ -121,6 +131,22 @@ export function Auth({ mode }: { mode: Extract<Screen, 'login' | 'signup' | 'for
     const t = new URLSearchParams(window.location.search).get('token')
     if (t) setResetToken(t)
   }, [])
+
+  // Refs #2368, core#11496: load the terms version core currently publishes.
+  // Signup only — the other modes never send an acceptance. Fails soft: on a
+  // network error termsVersion stays null and no acceptance fields are sent,
+  // which is the pre-change behaviour while core's TERMS_REQUIRED_AT_SIGNUP
+  // flag is still false. A gateway blip must not take signup down.
+  useEffect(() => {
+    if (mode !== 'signup') return
+    let cancelled = false
+    fetchCurrentTermsVersion().then((v) => {
+      if (!cancelled) setTermsVersion(v)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [mode])
 
   const copy = {
     login: { h: 'Welcome back', sub: 'Log in to your workspace.', cta: 'Log in' },
@@ -486,6 +512,13 @@ export function Auth({ mode }: { mode: Extract<Screen, 'login' | 'signup' | 'for
     if (mode === 'signup' && turnstileRequired && !turnstileToken) {
       setError('Please complete the verification challenge.'); return
     }
+    // Refs #2368, core#11496: consent is a hard precondition for creating an
+    // account. The submit button is already disabled without it; this guard is
+    // the belt-and-braces half, since a disabled button is a UI affordance
+    // rather than a control (Enter-to-submit on the inputs also lands here).
+    if (mode === 'signup' && !acceptedTerms) {
+      setError('Please accept the Terms of Service and Privacy Policy to continue.'); return
+    }
     setBusy(true)
     try {
       if (mode === 'signup') {
@@ -501,6 +534,13 @@ export function Auth({ mode }: { mode: Extract<Screen, 'login' | 'signup' | 'for
           body: JSON.stringify({
             email, password, phone: normalizedPhone || undefined, turnstileToken,
             anonDraftToken: getOrCreateAnonDraftToken(),
+            // Refs #2368, core#11496: the server route forwards these to core,
+            // which records one terms_acceptances row per document keyed to the
+            // new user. Only sent when the user actually ticked the box AND the
+            // server told us the current version — never fabricated.
+            ...(acceptedTerms && termsVersion
+              ? { accept_terms: true, terms_version: termsVersion }
+              : {}),
           }),
         })
         const d = await res.json().catch(() => null)
@@ -707,13 +747,46 @@ export function Auth({ mode }: { mode: Extract<Screen, 'login' | 'signup' | 'for
           {mode === 'signup' && (
             <TurnstileWidget onVerify={setTurnstileToken} onExpire={() => setTurnstileToken('')} />
           )}
+          {/* Terms of Service / Privacy Policy acceptance (Refs #2368,
+              core#11496). Builder had NO terms copy on this screen at all — not
+              even the passive "you agree" line the other properties had — so
+              this adds both the consent control and the first link to the
+              documents. A raw <input> inside a <label> rather than the shadcn
+              Radix Checkbox: this file uses no components/ui primitives, and the
+              native `required` + implicit label association are what keyboard
+              and screen-reader users actually rely on. */}
+          {mode === 'signup' && (
+            <label className="m-field m-auth-terms" style={{ flexDirection: 'row', alignItems: 'flex-start', gap: '0.5rem' }}>
+              <input
+                type="checkbox"
+                data-testid="auth-accept-terms"
+                required
+                checked={acceptedTerms}
+                onChange={(e) => { setAcceptedTerms(e.target.checked); if (error) setError(null) }}
+                style={{ width: 'auto', marginTop: '0.2rem', flex: '0 0 auto', cursor: 'pointer' }}
+              />
+              <span className="m-mono m-field-hint" style={{ cursor: 'pointer' }}>
+                I agree to the{' '}
+                <a href="/terms" target="_blank" rel="noopener noreferrer">Terms of Service</a>
+                {' '}and{' '}
+                <a href="/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>
+              </span>
+            </label>
+          )}
         </div>
         {error && <p className="m-mono m-auth-error" style={{ color: '#e5451f' }}>{error}</p>}
         <button
           className="btn-primary"
           data-testid="auth-submit"
           onClick={submit}
-          disabled={busy || (mode === 'signup' && turnstileRequired && !turnstileToken)}
+          // Refs #2368: consent gates account creation alongside the existing
+          // Turnstile gate. Signup only — login is never blocked (core#11496
+          // item 12: this is a signup gate, not a sign-in blocker).
+          disabled={
+            busy
+            || (mode === 'signup' && !acceptedTerms)
+            || (mode === 'signup' && turnstileRequired && !turnstileToken)
+          }
         >
           {busy ? 'Working…' : `${copy.cta} →`}
         </button>
