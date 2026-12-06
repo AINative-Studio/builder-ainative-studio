@@ -49,4 +49,23 @@ describe('detectUnknownJsxTags', () => {
     `
     expect(detectUnknownJsxTags(code, knownComponents)).toEqual(['Ghost'])
   })
+
+  it('still flags an undeclared component used as a non-first element in a JSX array literal', () => {
+    const code = `
+      function Steps() {
+        const icons = [<Button className="w-4 h-4" />, <Ghost className="w-4 h-4" />]
+        return <div>{icons}</div>
+      }
+    `
+    expect(detectUnknownJsxTags(code, knownComponents)).toEqual(['Ghost'])
+  })
+
+  it('still flags an undeclared component passed as a non-first function-call argument', () => {
+    const code = `
+      function App() {
+        return createPortal(<Ghost />, document.body)
+      }
+    `
+    expect(detectUnknownJsxTags(code, knownComponents)).toEqual(['Ghost'])
+  })
 })
