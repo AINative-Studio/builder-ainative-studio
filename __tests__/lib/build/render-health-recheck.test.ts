@@ -229,4 +229,24 @@ describe('buildFileMarkerBlob', () => {
     const result = checkRenderHealth(files)
     expect(result.validationError).toBeNull()
   })
+
+  // #2416 — live false-negative confirmed against giaQamGeJTIlfG-xfxqY7
+  // ("Mendr"): a generation with no App.tsx/page.tsx anywhere, only sibling
+  // component files, was reported clean:true because the raw detectors ran
+  // against an arbitrary first file (no real defect of their own) and
+  // buildSandpackFiles()'s NO_ENTRYPOINT_FALLBACK placeholder is itself
+  // valid, non-truncated JS with no missing imports — so neither raw nor
+  // built detector pass had anything to flag, despite this company never
+  // having shipped a real landing page.
+  it('reports confirmedRenderBreaking:true and clean:false when the generation has no App.tsx/page.tsx anywhere (the #1099 item 8 / Mendr shape)', () => {
+    const files = {
+      '/src/components/MailOrder.tsx': `export default function MailOrder() {\n  return <div>Shipments</div>\n}`,
+    }
+    const result = checkRenderHealth(files)
+    expect(result.hasFilesMap).toBe(true)
+    expect(result.noEntrypoint).toBe(true)
+    expect(result.clean).toBe(false)
+    expect(result.confirmedRenderBreaking).toBe(true)
+    expect(result.selfHealed).toBe(false)
+  })
 })
