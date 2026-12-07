@@ -22,7 +22,7 @@
  */
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import React from 'react'
-import { render, screen, fireEvent, act } from '@testing-library/react'
+import { render, screen, fireEvent, act, within } from '@testing-library/react'
 
 beforeAll(() => {
   ;(globalThis as any).React = React
@@ -109,14 +109,23 @@ describe('Auth — terms acceptance at signup (#2368, core#11496)', () => {
 
   it('associates a label with the checkbox for keyboard and screen-reader users', () => {
     render(<Auth mode="signup" />)
-    expect(screen.getByLabelText(/i agree to the/i)).toBe(termsBox())
+    // Scoped to this checkbox's own enclosing <label>: #2388 added a second,
+    // visually/textually identical "I agree to the..." checkbox+label inside
+    // the phone-primary form on the same screen, so an unscoped
+    // getByLabelText across the whole document is now ambiguous by design —
+    // both controls are real and independently required.
+    const label = termsBox().closest('label') as HTMLElement
+    expect(within(label).getByLabelText(/i agree to the/i)).toBe(termsBox())
     expect(termsBox().required).toBe(true)
   })
 
   it('links to the Terms of Service and the Privacy Policy', () => {
     render(<Auth mode="signup" />)
-    const tos = screen.getByRole('link', { name: /terms of service/i }) as HTMLAnchorElement
-    const privacy = screen.getByRole('link', { name: /privacy policy/i }) as HTMLAnchorElement
+    // Scoped to this checkbox's enclosing <label>, for the same reason as
+    // above — #2388's phone form carries its own identical pair of links.
+    const label = termsBox().closest('label') as HTMLElement
+    const tos = within(label).getByRole('link', { name: /terms of service/i }) as HTMLAnchorElement
+    const privacy = within(label).getByRole('link', { name: /privacy policy/i }) as HTMLAnchorElement
     expect(tos.getAttribute('href')).toBe('/terms')
     expect(privacy.getAttribute('href')).toBe('/privacy')
   })

@@ -110,6 +110,16 @@ export function Auth({ mode }: { mode: Extract<Screen, 'login' | 'signup' | 'for
   const [primaryOtpCode, setPrimaryOtpCode] = useState('')
   const [phoneFormBusy, setPhoneFormBusy] = useState(false)
   const [phoneFormError, setPhoneFormError] = useState<string | null>(null)
+  // Refs #2388 (phone-primary gap), core#11496: the phone form's own consent
+  // checkbox. NOT shared with `acceptedTerms` above — this form renders in
+  // BOTH login and signup mode (submitPrimaryPhoneCode tries login first and
+  // only falls back to register-phone on NO_SUCH_PHONE_ACCOUNT, so a brand
+  // new account can be created from the "login" screen too). Gating this on
+  // mode === 'signup' the way the email form does would leave that fallback
+  // path — reachable from mode="login" — completely ungated, reproducing the
+  // exact gap this PR exists to close. So it is required whenever the phone
+  // form itself is visible, independent of `mode`.
+  const [primaryAcceptedTerms, setPrimaryAcceptedTerms] = useState(false)
   // Review finding #2 (2026-10-06): register-phone's route is Turnstile-gated
   // (mirrors /api/build/register's gate), but nothing ever rendered a widget
   // on this path or sent its token, so every phone registration fail-closed
@@ -132,13 +142,17 @@ export function Auth({ mode }: { mode: Extract<Screen, 'login' | 'signup' | 'for
     if (t) setResetToken(t)
   }, [])
 
-  // Refs #2368, core#11496: load the terms version core currently publishes.
-  // Signup only — the other modes never send an acceptance. Fails soft: on a
-  // network error termsVersion stays null and no acceptance fields are sent,
-  // which is the pre-change behaviour while core's TERMS_REQUIRED_AT_SIGNUP
-  // flag is still false. A gateway blip must not take signup down.
+  // Refs #2368, #2388, core#11496: load the terms version core currently
+  // publishes. Needed in BOTH 'signup' and 'login' mode: the email form's
+  // checkbox only appears on signup, but the phone-primary form below renders
+  // in login mode too and can still create a brand-new account there (see
+  // primaryAcceptedTerms above), so termsVersion must already be loaded by
+  // the time that fallback fires. Fails soft: on a network error termsVersion
+  // stays null and no acceptance fields are sent, which is the pre-change
+  // behaviour while core's TERMS_REQUIRED_AT_SIGNUP flag is still false. A
+  // gateway blip must not take signup down.
   useEffect(() => {
-    if (mode !== 'signup') return
+    if (mode !== 'signup' && mode !== 'login') return
     let cancelled = false
     fetchCurrentTermsVersion().then((v) => {
       if (!cancelled) setTermsVersion(v)
@@ -433,6 +447,12 @@ export function Auth({ mode }: { mode: Extract<Screen, 'login' | 'signup' | 'for
     setPhoneFormError(null)
     const normalized = toE164(primaryPhone)
     if (!normalized) { setPhoneFormError('Enter a valid phone number.'); return }
+    // Refs #2388, core#11496: same belt-and-braces guard as submit()'s
+    // acceptedTerms check — the button is already disabled without this, but
+    // Enter-to-submit on the phone input bypasses a disabled button.
+    if (!primaryAcceptedTerms) {
+      setPhoneFormError('Please accept the Terms of Service and Privacy Policy to continue.'); return
+    }
     setPhoneFormBusy(true)
     try {
       const res = await fetch('/api/build/register-phone', {
@@ -467,7 +487,20 @@ export function Auth({ mode }: { mode: Extract<Screen, 'login' | 'signup' | 'for
       if (!d?.ok && d?.errorCode === 'NO_SUCH_PHONE_ACCOUNT') {
         const registerRes = await fetch('/api/build/register-phone', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ phone: normalized, otp_code: primaryOtpCode, turnstileToken: primaryTurnstileToken }),
+          body: JSON.stringify({
+            phone: normalized, otp_code: primaryOtpCode, turnstileToken: primaryTurnstileToken,
+            // Refs #2388, core#11496: this fallback is the one branch of the
+            // phone-primary form that actually creates an account, so it is
+            // the one that must carry the acceptance. sendPrimaryPhoneCode
+            // already refuses to send a code at all unless
+            // primaryAcceptedTerms is true, so by the time this runs it is
+            // guaranteed true — but the same "never fabricate" discipline as
+            // termsFieldsForCore applies: still gated on termsVersion being a
+            // real, currently-published string rather than assumed.
+            ...(primaryAcceptedTerms && termsVersion
+              ? { accept_terms: true, terms_version: termsVersion }
+              : {}),
+          }),
         })
         d = await registerRes.json().catch(() => null)
       }
@@ -817,10 +850,34 @@ export function Auth({ mode }: { mode: Extract<Screen, 'login' | 'signup' | 'for
                 {mode === 'signup' && (
                   <TurnstileWidget onVerify={setPrimaryTurnstileToken} onExpire={() => setPrimaryTurnstileToken('')} />
                 )}
+                {/* Refs #2388 (phone-primary gap), core#11496: this form's own
+                    terms checkbox, mirroring the email form's markup exactly
+                    (same raw <input> + implicit <label>, same version source).
+                    Rendered regardless of `mode` — see primaryAcceptedTerms
+                    above for why: submitPrimaryPhoneCode's login→register
+                    fallback can create a brand-new account even when this
+                    screen is in 'login' mode, so there is no mode value for
+                    which this form is exempt from consent. */}
+                <label className="m-field m-auth-terms" style={{ flexDirection: 'row', alignItems: 'flex-start', gap: '0.5rem' }}>
+                  <input
+                    type="checkbox"
+                    data-testid="auth-phone-accept-terms"
+                    required
+                    checked={primaryAcceptedTerms}
+                    onChange={(e) => { setPrimaryAcceptedTerms(e.target.checked); if (phoneFormError) setPhoneFormError(null) }}
+                    style={{ width: 'auto', marginTop: '0.2rem', flex: '0 0 auto', cursor: 'pointer' }}
+                  />
+                  <span className="m-mono m-field-hint" style={{ cursor: 'pointer' }}>
+                    I agree to the{' '}
+                    <a href="/terms" target="_blank" rel="noopener noreferrer">Terms of Service</a>
+                    {' '}and{' '}
+                    <a href="/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>
+                  </span>
+                </label>
                 <button
                   type="button"
                   data-testid="phone-send-code"
-                  disabled={phoneFormBusy}
+                  disabled={phoneFormBusy || !primaryAcceptedTerms}
                   onClick={sendPrimaryPhoneCode}
                 >
                   Send code
