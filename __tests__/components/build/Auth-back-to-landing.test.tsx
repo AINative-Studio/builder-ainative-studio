@@ -95,6 +95,11 @@ describe('Auth back-to-landing navigation (#651) — verify-email state', () => 
       passwordInput.dispatchEvent(new Event('input', { bubbles: true }))
     })
 
+    // Refs #2368, core#11496: terms acceptance is a required signup field now,
+    // so this must be ticked for the submission to proceed at all.
+    const acceptTerms = host.querySelector('[data-testid="auth-accept-terms"]') as HTMLInputElement
+    await act(async () => { acceptTerms.click() })
+
     const submit = host.querySelector('[data-testid="auth-submit"]') as HTMLButtonElement
     await act(async () => { submit.click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve() })
 
