@@ -118,15 +118,44 @@ function looksLikeLeadCapture(code: string): boolean {
 }
 
 /**
+ * A multi-file generation bundle is concatenated for checkObedience() as
+ * `// FILE: <path>\n<content>` blocks per file (see codeForObedienceCheck()
+ * in obedience-backfill.ts and the equivalent chat-ws assembly). Splits back
+ * into those per-file chunks; returns null for a single-file generation
+ * (nothing to split), so callers fall back to treating the whole string as
+ * one file.
+ */
+function splitByFileMarker(code: string): string[] | null {
+  if (!/^\/\/ FILE: .+$/m.test(code)) return null
+  return code.split(/^\/\/ FILE: .+$/m).filter((chunk) => chunk.trim().length > 0)
+}
+
+/**
  * Does the code actually persist the captured email anywhere real? Note:
  * builder's OWN /api/build/lead is NOT a valid answer here — it's an internal
  * route for builder.ainative.studio's own visitor capture (requires the
  * platform's server-side key); a generated app is a separately-hosted,
  * sandboxed client that can never reach it. The only real persistence path a
  * generated app has is the same /api/db/{table} proxy every other record uses.
+ *
+ * Real, live false-NEGATIVE found this run (ridgeline/shingle/aimigo, fresh
+ * showcase sample): this used to be a bundle-wide `usesDataLayer(code)`
+ * check — ANY `/api/db/` call ANYWHERE in the app's files counted as proof
+ * the lead-capture form persists. Since the mandated visitor-tracking beacon
+ * (`fetch('/api/db/visitors', ...)` in App.tsx) is now close to universal,
+ * that beacon alone satisfied this check for apps whose *waitlist* form
+ * (in a completely different file, e.g. Hero.tsx) never calls `/api/db/` at
+ * all — hiding a real, silently-dropped-email gap behind an unrelated
+ * feature. Scoped to the file that actually CONTAINS the lead-capture form:
+ * a sibling file's unrelated `/api/db/` call (visitor tracking or anything
+ * else) can no longer stand in for the form's own persistence. Falls back to
+ * the old bundle-wide check for a single-file generation, where there's only
+ * one file for it to be scoped to anyway.
  */
 function persistsLeadCapture(code: string): boolean {
-  return usesDataLayer(code)
+  const chunks = splitByFileMarker(code)
+  if (!chunks) return usesDataLayer(code)
+  return chunks.some((chunk) => looksLikeLeadCapture(chunk) && usesDataLayer(chunk))
 }
 
 /**
