@@ -41,6 +41,27 @@ export function usesDataLayer(code: string): boolean {
   return /\/api\/db\//.test(maskComments(code || ''))
 }
 
+/**
+ * A multi-file generation bundle is concatenated for checkObedience() as
+ * `// FILE: <path>\n<content>` blocks per file (see codeForObedienceCheck()
+ * in lib/build/obedience-backfill.ts and the equivalent chat-ws assembly).
+ * Splits back into those per-file chunks; returns null for a single-file
+ * generation (nothing to split), so callers fall back to treating the whole
+ * string as one file.
+ *
+ * Exists so a feature-shaped persistence check (lead capture, a hardcoded
+ * toggle, a data-managing add/list surface, …) can be scoped to the SPECIFIC
+ * file that contains that feature, instead of a blunt bundle-wide
+ * `usesDataLayer(code)` that a sibling file's unrelated `/api/db/` call
+ * (most commonly the mandated, near-universal visitor-tracking beacon in
+ * App.tsx) can satisfy on the feature's behalf even though the feature
+ * itself never persists anything.
+ */
+function splitByFileMarker(code: string): string[] | null {
+  if (!/^\/\/ FILE: .+$/m.test(code)) return null
+  return code.split(/^\/\/ FILE: .+$/m).filter((chunk) => chunk.trim().length > 0)
+}
+
 /** Ideas whose apps clearly manage USER RECORDS and therefore SHOULD persist. */
 const PERSISTENCE_IDEA_HINTS = [
   'todo', 'task', 'note', 'contact', 'crm', 'lead', 'customer', 'invoice',
@@ -67,12 +88,25 @@ function looksDataManaging(code: string): boolean {
 /**
  * Should this app be persisting to /api/db? True when the idea is record-managing
  * AND the app has an add/list surface AND it does NOT already call /api/db.
+ *
+ * Same bug class as #2439 (hasFakeLeadCaptureGap): for a multi-file bundle,
+ * the add/list surface and the app's ONLY `/api/db/` call (often just the
+ * mandated visitor-tracking beacon) can live in different files. Scoped to
+ * the specific file that contains the data-managing surface so a sibling
+ * file's unrelated call can't stand in for that surface's own persistence.
+ * Falls back to the old bundle-wide check for a single-file generation,
+ * where there's only one file for it to be scoped to anyway.
  */
 export function hasPersistenceGap(code: string, idea: string): boolean {
-  if (usesDataLayer(code)) return false
   const ideaLc = (idea || '').toLowerCase()
   const ideaWantsData = PERSISTENCE_IDEA_HINTS.some((h) => ideaLc.includes(h))
-  return ideaWantsData && looksDataManaging(code)
+  if (!ideaWantsData) return false
+  const chunks = splitByFileMarker(code)
+  if (!chunks) {
+    if (usesDataLayer(code)) return false
+    return looksDataManaging(code)
+  }
+  return chunks.some((chunk) => looksDataManaging(chunk) && !usesDataLayer(chunk))
 }
 
 /**
@@ -470,8 +504,19 @@ function looksLikeToggleOnHardcodedList(code: string): boolean {
   return hasHardcodedArray && hasItemToggle
 }
 
+// Same bug class as #2439 (hasFakeLeadCaptureGap): for a multi-file bundle, a
+// sibling file's unrelated `/api/db/` call (most commonly the mandated
+// visitor-tracking beacon) can satisfy the old bundle-wide `usesDataLayer`
+// check on behalf of a toggle handler, in a completely different file, that
+// never persists anything itself. Scoped to the specific file that contains
+// the toggle so a sibling file's unrelated call can no longer mask it. Falls
+// back to the old bundle-wide check for a single-file generation.
 export function hasHardcodedToggleGap(code: string): boolean {
-  return looksLikeToggleOnHardcodedList(code) && !usesDataLayer(code)
+  const chunks = splitByFileMarker(code)
+  if (!chunks) {
+    return looksLikeToggleOnHardcodedList(code) && !usesDataLayer(code)
+  }
+  return chunks.some((chunk) => looksLikeToggleOnHardcodedList(chunk) && !usesDataLayer(chunk))
 }
 
 /**
