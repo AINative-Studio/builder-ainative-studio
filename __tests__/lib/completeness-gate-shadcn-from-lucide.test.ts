@@ -81,4 +81,34 @@ describe('findShadcnComponentsImportedFromLucide', () => {
   it('never throws on malformed input', () => {
     expect(() => findShadcnComponentsImportedFromLucide({ '/src/App.tsx': null as unknown as string })).not.toThrow()
   })
+
+  /**
+   * Generalized repro (live overnight-sweep finding, field-service-management
+   * company "WpyFu_", 2026-12-10): same shadcn/external-package mixup, but
+   * onto '@radix-ui/react-dialog' instead of 'lucide-react'. Both are real,
+   * allowlisted dependencies (lib/build/company-scaffold.ts) that do not
+   * export Card/Button/Label/Input/Separator — only this file's own
+   * '@/components/ui/*' bundle does.
+   */
+  it('flags the generalized repro: Card/CardContent/DialogContent/... imported from @radix-ui/react-dialog', () => {
+    const files = {
+      '/src/components/Customers.tsx': `import { Card, CardContent, Separator, Button, Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, Label, Input } from '@radix-ui/react-dialog'\nexport default function Customers(){ return <Dialog><DialogContent><DialogHeader><DialogTitle/></DialogHeader></DialogContent></Dialog> }`,
+    }
+    const hits = findShadcnComponentsImportedFromLucide(files)
+    expect(hits).toContain('CardContent')
+    expect(hits).toContain('DialogContent')
+    expect(hits).toContain('DialogHeader')
+    expect(hits).toContain('DialogTitle')
+    expect(hits).toContain('DialogFooter')
+    // Bare, ambiguous names stay excluded regardless of which package they came from.
+    expect(hits).not.toContain('Card')
+    expect(hits).not.toContain('Button')
+  })
+
+  it('flags a hallucinated compound name from an arbitrary other external package, not just lucide-react/@radix-ui', () => {
+    const files = {
+      '/src/App.tsx': `import { CardHeader } from 'some-other-npm-package'\nexport default function App(){ return <CardHeader/> }`,
+    }
+    expect(findShadcnComponentsImportedFromLucide(files)).toEqual(['CardHeader'])
+  })
 })
