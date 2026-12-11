@@ -126,7 +126,7 @@ export async function signUpAction(
       }
     }
 
-    await createUser(validatedData.email, validatedData.password)
+    await createUser(validatedData.email, validatedData.password, 'builder')
 
     const result = await signIn('credentials', {
       email: validatedData.email,

@@ -217,6 +217,22 @@ export function findTaskByBranch(tasks: BuildTask[], branch: string): BuildTask 
 export async function syncTaskFromPREvent(
   input: GitTaskSyncInput,
   gateVerdict: GateVerdict = null,
+  /**
+   * The SAME standards-gate verdict's human-readable `summary` (#1086's own
+   * module doc: `handlePRWebhook` computes this in the same webhook call as
+   * `gateVerdict`, synchronously). Found missing here during an overnight
+   * render/dashboard-integrity sweep: every OTHER `stage: 'failed'` write
+   * site in this codebase (`task-resolver.ts`'s `fail()`, the
+   * `isStaleInProgress` reaper, #2276's nightly-loop true-up fix) always
+   * attaches an `output` explaining why — this was the one path that mapped
+   * a standards-gate REQUEST_CHANGES straight to `failed` and threw the
+   * gate's own summary away, leaving a founder looking at a "Failed" task
+   * with zero explanation even though the real reason was computed one
+   * call up the stack. Only attached on the `failed` write below — an
+   * `approve`/`pending` verdict's summary ("Standards check passed…") isn't
+   * a reason a founder needs surfaced on an in-progress task.
+   */
+  gateSummary?: string | null,
 ): Promise<GitTaskSyncResult> {
   try {
     const slug = String(input.repository?.name || '').trim()
@@ -235,11 +251,17 @@ export async function syncTaskFromPREvent(
       return { ok: true, reason: `ignored_action: ${input.action}` }
     }
 
+    const failureOutput =
+      stage === 'failed' && gateSummary ? String(gateSummary) : undefined
+
     const tasks = await listTasksForCompany(slug)
     const existing = findTaskByBranch(tasks, branch)
 
     if (existing) {
-      const ok = await updateTask(existing.scopeKey, existing.id, { stage })
+      const ok = await updateTask(existing.scopeKey, existing.id, {
+        stage,
+        ...(failureOutput ? { output: failureOutput } : {}),
+      })
       return ok
         ? { ok: true, reason: 'updated_existing', stage, matched: 'existing' }
         : { ok: false, reason: 'update_failed', stage, matched: 'existing' }
@@ -263,6 +285,7 @@ export async function syncTaskFromPREvent(
     const synthetic = syntheticTaskFromPR(input.pullRequest, stage, branch)
     const created = await createTask(syntheticScopeKey(slug), {
       ...synthetic,
+      ...(failureOutput ? { output: failureOutput } : {}),
       skipEstimate: true,
     })
     return created

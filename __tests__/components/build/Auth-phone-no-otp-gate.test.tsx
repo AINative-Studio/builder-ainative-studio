@@ -46,6 +46,11 @@ describe('Auth — email/password signup with an unverified phone (#734 follow-u
     fireEvent.change(screen.getByTestId('auth-email'), { target: { value: 'a@b.com' } })
     fireEvent.change(screen.getByTestId('auth-password'), { target: { value: 'longenough1' } })
     fireEvent.change(screen.getByTestId('auth-phone'), { target: { value: '5125551234' } })
+    // Refs #2368, core#11496: terms acceptance is now a REQUIRED signup field,
+    // so a test modelling a SUCCESSFUL submission has to tick it. That the
+    // checkbox genuinely gates submission is asserted in
+    // Auth-terms-acceptance-2368.test.tsx, not here.
+    fireEvent.click(screen.getByTestId('auth-accept-terms'))
     fireEvent.click(screen.getByTestId('auth-submit'))
     await vi.waitFor(() => expect(h.signIn).toHaveBeenCalledWith('credentials', expect.objectContaining({ email: 'a@b.com', password: 'longenough1' })))
   })
@@ -55,6 +60,11 @@ describe('Auth — email/password signup with an unverified phone (#734 follow-u
     fireEvent.change(screen.getByTestId('auth-email'), { target: { value: 'a@b.com' } })
     fireEvent.change(screen.getByTestId('auth-password'), { target: { value: 'longenough1' } })
     fireEvent.change(screen.getByTestId('auth-phone'), { target: { value: '5125551234' } })
+    // Refs #2368, core#11496: terms acceptance is now a REQUIRED signup field,
+    // so a test modelling a SUCCESSFUL submission has to tick it. That the
+    // checkbox genuinely gates submission is asserted in
+    // Auth-terms-acceptance-2368.test.tsx, not here.
+    fireEvent.click(screen.getByTestId('auth-accept-terms'))
     fireEvent.click(screen.getByTestId('auth-submit'))
     await vi.waitFor(() => {
       const call = fetchMock.mock.calls.find((c: any[]) => String(c[0]).includes('/api/build/register'))
@@ -76,6 +86,11 @@ describe('Auth — email/password signup with an unverified phone (#734 follow-u
     render(<Auth mode="signup" />)
     fireEvent.change(screen.getByTestId('auth-email'), { target: { value: 'a@b.com' } })
     fireEvent.change(screen.getByTestId('auth-password'), { target: { value: 'longenough1' } })
+    // Refs #2368, core#11496: terms acceptance is now a REQUIRED signup field,
+    // so a test modelling a SUCCESSFUL submission has to tick it. That the
+    // checkbox genuinely gates submission is asserted in
+    // Auth-terms-acceptance-2368.test.tsx, not here.
+    fireEvent.click(screen.getByTestId('auth-accept-terms'))
     fireEvent.click(screen.getByTestId('auth-submit'))
     await vi.waitFor(() => expect(h.signIn).toHaveBeenCalled())
   })

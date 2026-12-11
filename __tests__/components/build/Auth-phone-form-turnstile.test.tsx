@@ -71,6 +71,9 @@ describe('Auth — phone form Turnstile gating (review finding #2)', () => {
     const phoneForm = screen.getByTestId('auth-phone-form')
     fireEvent.click(phoneForm.querySelector('.mock-turnstile-verify') as HTMLElement)
     fireEvent.change(screen.getByPlaceholderText('(512) 555-1234'), { target: { value: '5125551234' } })
+    // Refs #2388, core#11496: terms acceptance is now required alongside
+    // Turnstile before the phone form will send a code.
+    fireEvent.click(screen.getByTestId('auth-phone-accept-terms'))
     fireEvent.click(screen.getByTestId('phone-send-code'))
     await screen.findByTestId('phone-submit-code')
     fireEvent.change(screen.getByPlaceholderText('123456'), { target: { value: '000000' } })

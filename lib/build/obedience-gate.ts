@@ -41,6 +41,27 @@ export function usesDataLayer(code: string): boolean {
   return /\/api\/db\//.test(maskComments(code || ''))
 }
 
+/**
+ * A multi-file generation bundle is concatenated for checkObedience() as
+ * `// FILE: <path>\n<content>` blocks per file (see codeForObedienceCheck()
+ * in lib/build/obedience-backfill.ts and the equivalent chat-ws assembly).
+ * Splits back into those per-file chunks; returns null for a single-file
+ * generation (nothing to split), so callers fall back to treating the whole
+ * string as one file.
+ *
+ * Exists so a feature-shaped persistence check (lead capture, a hardcoded
+ * toggle, a data-managing add/list surface, …) can be scoped to the SPECIFIC
+ * file that contains that feature, instead of a blunt bundle-wide
+ * `usesDataLayer(code)` that a sibling file's unrelated `/api/db/` call
+ * (most commonly the mandated, near-universal visitor-tracking beacon in
+ * App.tsx) can satisfy on the feature's behalf even though the feature
+ * itself never persists anything.
+ */
+function splitByFileMarker(code: string): string[] | null {
+  if (!/^\/\/ FILE: .+$/m.test(code)) return null
+  return code.split(/^\/\/ FILE: .+$/m).filter((chunk) => chunk.trim().length > 0)
+}
+
 /** Ideas whose apps clearly manage USER RECORDS and therefore SHOULD persist. */
 const PERSISTENCE_IDEA_HINTS = [
   'todo', 'task', 'note', 'contact', 'crm', 'lead', 'customer', 'invoice',
@@ -67,12 +88,25 @@ function looksDataManaging(code: string): boolean {
 /**
  * Should this app be persisting to /api/db? True when the idea is record-managing
  * AND the app has an add/list surface AND it does NOT already call /api/db.
+ *
+ * Same bug class as #2439 (hasFakeLeadCaptureGap): for a multi-file bundle,
+ * the add/list surface and the app's ONLY `/api/db/` call (often just the
+ * mandated visitor-tracking beacon) can live in different files. Scoped to
+ * the specific file that contains the data-managing surface so a sibling
+ * file's unrelated call can't stand in for that surface's own persistence.
+ * Falls back to the old bundle-wide check for a single-file generation,
+ * where there's only one file for it to be scoped to anyway.
  */
 export function hasPersistenceGap(code: string, idea: string): boolean {
-  if (usesDataLayer(code)) return false
   const ideaLc = (idea || '').toLowerCase()
   const ideaWantsData = PERSISTENCE_IDEA_HINTS.some((h) => ideaLc.includes(h))
-  return ideaWantsData && looksDataManaging(code)
+  if (!ideaWantsData) return false
+  const chunks = splitByFileMarker(code)
+  if (!chunks) {
+    if (usesDataLayer(code)) return false
+    return looksDataManaging(code)
+  }
+  return chunks.some((chunk) => looksDataManaging(chunk) && !usesDataLayer(chunk))
 }
 
 /**
@@ -118,15 +152,44 @@ function looksLikeLeadCapture(code: string): boolean {
 }
 
 /**
+ * A multi-file generation bundle is concatenated for checkObedience() as
+ * `// FILE: <path>\n<content>` blocks per file (see codeForObedienceCheck()
+ * in obedience-backfill.ts and the equivalent chat-ws assembly). Splits back
+ * into those per-file chunks; returns null for a single-file generation
+ * (nothing to split), so callers fall back to treating the whole string as
+ * one file.
+ */
+function splitByFileMarker(code: string): string[] | null {
+  if (!/^\/\/ FILE: .+$/m.test(code)) return null
+  return code.split(/^\/\/ FILE: .+$/m).filter((chunk) => chunk.trim().length > 0)
+}
+
+/**
  * Does the code actually persist the captured email anywhere real? Note:
  * builder's OWN /api/build/lead is NOT a valid answer here — it's an internal
  * route for builder.ainative.studio's own visitor capture (requires the
  * platform's server-side key); a generated app is a separately-hosted,
  * sandboxed client that can never reach it. The only real persistence path a
  * generated app has is the same /api/db/{table} proxy every other record uses.
+ *
+ * Real, live false-NEGATIVE found this run (ridgeline/shingle/aimigo, fresh
+ * showcase sample): this used to be a bundle-wide `usesDataLayer(code)`
+ * check — ANY `/api/db/` call ANYWHERE in the app's files counted as proof
+ * the lead-capture form persists. Since the mandated visitor-tracking beacon
+ * (`fetch('/api/db/visitors', ...)` in App.tsx) is now close to universal,
+ * that beacon alone satisfied this check for apps whose *waitlist* form
+ * (in a completely different file, e.g. Hero.tsx) never calls `/api/db/` at
+ * all — hiding a real, silently-dropped-email gap behind an unrelated
+ * feature. Scoped to the file that actually CONTAINS the lead-capture form:
+ * a sibling file's unrelated `/api/db/` call (visitor tracking or anything
+ * else) can no longer stand in for the form's own persistence. Falls back to
+ * the old bundle-wide check for a single-file generation, where there's only
+ * one file for it to be scoped to anyway.
  */
 function persistsLeadCapture(code: string): boolean {
-  return usesDataLayer(code)
+  const chunks = splitByFileMarker(code)
+  if (!chunks) return usesDataLayer(code)
+  return chunks.some((chunk) => looksLikeLeadCapture(chunk) && usesDataLayer(chunk))
 }
 
 /**
@@ -362,6 +425,23 @@ function hasNoOpCtaButton(code: string): boolean {
   // find the tag's real closing `>` fixes that without changing behavior
   // for attributes with no expression containers (same `>` found either
   // way).
+  //
+  // Real, live false-NEGATIVE found this run (#2300, coppice): `hasHandler`
+  // used to also accept a bare `data-agent-action="..."` attribute as proof
+  // of real behavior. That attribute is purely agent-discoverability
+  // metadata (professional-prompt.ts's own item-13 instruction always shows
+  // it added to an ALREADY-real button, e.g. `<button onClick={...}
+  // data-agent-action="add-item">`) — nothing in the generated app or its
+  // runtime ever reads it to dispatch a click (confirmed: every other real
+  // usage in this codebase, e.g. chat-messages.tsx's feedback buttons, pairs
+  // it with a real onClick). coppice's "Get Early Access" `<Button
+  // data-agent-action="get-early-access">` (no onClick prop at all, and its
+  // own ui/Button.tsx just spreads `...props` onto a plain `<button>`) does
+  // genuinely nothing when a real visitor clicks it, but the attribute alone
+  // satisfied `hasHandler` and hid it from both this check and
+  // hasFakeButtonGap. Dropped it from the signal; a real handler still needs
+  // onClick/href regardless of whether the element also carries agent
+  // metadata.
   const openTagRe = /<(button|a)\b/gi
   let match: RegExpExecArray | null
   while ((match = openTagRe.exec(code))) {
@@ -375,7 +455,7 @@ function hasNoOpCtaButton(code: string): boolean {
     if (!textMatch) continue
     const text = textMatch[1]
     if (!CTA_BUTTON_TEXT.test(text)) continue
-    const hasHandler = /onClick=|href=|data-agent-action=/.test(attrs)
+    const hasHandler = /onClick=|href=/.test(attrs)
     if (!hasHandler) return true
   }
   return false
@@ -470,8 +550,19 @@ function looksLikeToggleOnHardcodedList(code: string): boolean {
   return hasHardcodedArray && hasItemToggle
 }
 
+// Same bug class as #2439 (hasFakeLeadCaptureGap): for a multi-file bundle, a
+// sibling file's unrelated `/api/db/` call (most commonly the mandated
+// visitor-tracking beacon) can satisfy the old bundle-wide `usesDataLayer`
+// check on behalf of a toggle handler, in a completely different file, that
+// never persists anything itself. Scoped to the specific file that contains
+// the toggle so a sibling file's unrelated call can no longer mask it. Falls
+// back to the old bundle-wide check for a single-file generation.
 export function hasHardcodedToggleGap(code: string): boolean {
-  return looksLikeToggleOnHardcodedList(code) && !usesDataLayer(code)
+  const chunks = splitByFileMarker(code)
+  if (!chunks) {
+    return looksLikeToggleOnHardcodedList(code) && !usesDataLayer(code)
+  }
+  return chunks.some((chunk) => looksLikeToggleOnHardcodedList(chunk) && !usesDataLayer(chunk))
 }
 
 /**

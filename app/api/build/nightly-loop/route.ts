@@ -54,7 +54,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { listEnrolled, recordRun, listRecentRuns, recordRunHealth } from '@/lib/build/loop-enrollment'
+import { listEnrolled, recordRun, listRecentRuns, recordRunHealth, syncEnrollmentOwnerKey } from '@/lib/build/loop-enrollment'
 import { runNightlyLoop, buildNightlySeedDescription, type NightlyRunResult } from '@/lib/build/autonomous-loop'
 import { appendAutoRunEvent } from '@/lib/build/auto-mode'
 import { dispatchEventTitle } from '@/lib/build/auto-run-activity'
@@ -450,6 +450,31 @@ async function runForCompany(
   // task still runs, it just surfaces no Gitea link in its result (core#8656).
   const registryEntry = await resolveApp(e.companyId).catch(() => null)
 
+  // #2291 — self-heal a stale enrollment `ownerKey` THIS run, instead of
+  // waiting on a human to re-run scripts/backfill-enrollment-ownerkey.ts.
+  // syncEnrollmentOwnerKey() (#2113/#2114) already closes this gap going
+  // forward for register-app/subscription-verify/provision, and a one-shot
+  // sweep closes it retroactively for companies already stuck — but
+  // ownership can still drift through some OTHER path between sweeps, and
+  // every per-company step below (media routine, backlog seed, and most
+  // importantly runTaskResolutions()) is gated behind `if (ownerKey)` and
+  // scoped by `chatScopeKey(ownerKey, e.companyId)`. A stale key there
+  // either skips that work entirely or does it under the WRONG scope —
+  // invisible to any task filed against the company's real, CURRENT
+  // ownerEmail scope. Confirmed live (#2291): capstone/coppice/funnelr/
+  // fieldwright's #2108-filed compliance tasks sat in `todo` with ZERO
+  // resolution attempts for 14 days, the exact shape this produces.
+  // `registryEntry.ownerEmail` (the registry's own source of truth) wins
+  // whenever it resolves and differs from the enrollment's `ownerKey` — the
+  // REST of this run uses the corrected value immediately, not just the
+  // next one; the sync write itself is best-effort (a failure just leaves
+  // the stored row stale for next time, never worse than before this fix).
+  const registryOwnerEmail = (registryEntry?.ownerEmail || '').trim().toLowerCase()
+  const effectiveOwnerKey = registryOwnerEmail || e.ownerKey
+  if (registryOwnerEmail && registryOwnerEmail !== (e.ownerKey || '').trim().toLowerCase()) {
+    await syncEnrollmentOwnerKey(e.companyId, registryOwnerEmail).catch(() => {})
+  }
+
   const r = await runNightlyLoop({
     companyId: e.companyId, companyName: e.companyName, track: e.track, goal: e.goal,
     giteaRepoUrl: registryEntry?.gitRepoUrl,
@@ -517,10 +542,10 @@ async function runForCompany(
   // report already exists for THIS scope on today's calendar date, so a
   // duplicate dispatch (a manual workflow_dispatch re-run, a future caller
   // that re-triggers this route same-day) still can't double-write.
-  if (e.ownerKey) {
+  if (effectiveOwnerKey) {
     try {
       const runAt = new Date().toISOString()
-      const scopeKey = chatScopeKey(e.ownerKey, e.companyId)
+      const scopeKey = chatScopeKey(effectiveOwnerKey, e.companyId)
       const alreadyReported = await hasReportForDate(scopeKey, 'daily', runAt)
       if (!alreadyReported) {
         const input = {
@@ -582,9 +607,9 @@ async function runForCompany(
   // grounding through to the nightly loop needs a real fix (persist `idea` on
   // the app registry at registration time) — out of scope for this prompt-
   // leak fix; tracked as a follow-up rather than silently faked here.
-  if (e.ownerKey) {
+  if (effectiveOwnerKey) {
     try {
-      const scopeKey = chatScopeKey(e.ownerKey, e.companyId)
+      const scopeKey = chatScopeKey(effectiveOwnerKey, e.companyId)
       const app = await resolveApp(e.companyId).catch(() => null)
       const m = await runMediaRoutines(scopeKey, {
         companyName: e.companyName,
@@ -615,7 +640,7 @@ async function runForCompany(
     // instead of the documents list.
     if (e.track === 'app') {
       try {
-        const scopeKey = chatScopeKey(e.ownerKey, e.companyId)
+        const scopeKey = chatScopeKey(effectiveOwnerKey, e.companyId)
         const existing = await listTasks(scopeKey)
         const hasUnresolved = existing.some(
           (t) => t.source === 'recurring' && (t.stage === 'todo' || t.stage === 'in_progress'),
@@ -674,7 +699,7 @@ async function runForCompany(
       // stageFromSwarmStatus() mapping app/api/build/swarm/route.ts already
       // uses for this exact swarm-dispatch-outcome → BuildTask-stage shape).
       try {
-        const scopeKey = chatScopeKey(e.ownerKey, e.companyId)
+        const scopeKey = chatScopeKey(effectiveOwnerKey, e.companyId)
         const existing = await listTasks(scopeKey)
         const priorUnresolved = existing.find(
           (t) => t.source === 'recurring' && t.taskId && (t.stage === 'todo' || t.stage === 'in_progress'),
@@ -717,13 +742,26 @@ async function runForCompany(
 
           const realStage = giveUp ? 'failed' : resolvedStage
           if (realStage != null && realStage !== priorUnresolved.stage) {
+            // #2276 — a GENUINE core-reported failure (stageFromSwarmStatus()
+            // mapping state.status, e.g. "error"/"cancelled", straight to
+            // 'failed'/'rejected') used to write only `{ stage: realStage }`
+            // here, with no `output` at all — the one stage:'failed' write
+            // site in this codebase that discarded its own reason instead of
+            // recording it (every other one, including the giveUp branch
+            // right below, always attaches a human-readable output).
+            // Confirmed live: shingle/silo/pathly's failed rows are ~90%+
+            // missing `output` entirely, making a genuine core failure
+            // indistinguishable from any other silent gap. `state` is always
+            // set here when `giveUp` is false and `realStage` is a terminal
+            // stage (resolvedStage only comes from `stageFromSwarmStatus(state.status)`).
+            const output = giveUp
+              ? `Gave up after ${Math.round(priorAgeHours)}h — core's swarm status endpoint never confirmed this task finished. This task was not completed; it will need to be re-queued to retry.`
+              : (realStage === 'failed' || realStage === 'rejected') && state
+                ? `Core's swarm reported this task as "${state.status}" — it did not complete. This task was not completed; it will need to be re-queued to retry.`
+                : undefined
             await updateTask(scopeKey, priorUnresolved.id, {
               stage: realStage,
-              ...(giveUp
-                ? {
-                    output: `Gave up after ${Math.round(priorAgeHours)}h — core's swarm status endpoint never confirmed this task finished. This task was not completed; it will need to be re-queued to retry.`,
-                  }
-                : {}),
+              ...(output ? { output } : {}),
             })
           }
           if (realStage != null) priorStageAfterUpdate = realStage
@@ -784,8 +822,8 @@ async function runForCompany(
     // if it can also finish (or safely self-revert) before THIS company's
     // own ceiling, not just the shared route's.
     try {
-      const scopeKey = chatScopeKey(e.ownerKey, e.companyId)
-      const planTier = await resolvePlanTier(e.ownerKey).catch(() => null)
+      const scopeKey = chatScopeKey(effectiveOwnerKey, e.companyId)
+      const planTier = await resolvePlanTier(effectiveOwnerKey).catch(() => null)
       const effectiveDeadline = deadline != null ? Math.min(deadline, companyDeadline) : companyDeadline
       const t = await runTaskResolutions(scopeKey, e.companyId, planTier, effectiveDeadline)
       outcome.tasksAttempted += t.attempted

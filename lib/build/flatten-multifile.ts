@@ -650,7 +650,63 @@ export function flattenParsedFiles(files: Record<string, string>): string {
   inline(appCode)
 
   const appBody = stripImportsAndExports(appCode, 'App')
-  return [...stubbed, ...inlined, appBody].join('\n\n')
+  return renameCollidingTopLevelDeclarations([...stubbed, ...inlined, appBody]).join('\n\n')
+}
+
+/** Line-anchored (no leading whitespace) top-level `const`/`let`/`var`/`function`/`class` declaration. */
+const TOP_LEVEL_DECL_RE = /^(?:const|let|var|function|class)\s+([A-Za-z_$][A-Za-z0-9_$]*)/gm
+
+/**
+ * #2267: two sibling files each routinely declare their OWN top-level
+ * helper with the same name — e.g. both `Feed.tsx` and `RecipeDetail.tsx`
+ * define `const categoryColors = {...}` for their own local lookup table.
+ * That's completely valid as separate ES modules (own file scope each), but
+ * once `flattenParsedFiles()` concatenates every child's body into ONE
+ * shared top-level scope, two same-named declarations collide — a hard
+ * Babel SyntaxError ("Identifier 'categoryColors' has already been
+ * declared") that blanks the whole single-file preview. Confirmed live for
+ * `categoryColors`, `iconMap`, `BookOpenIcon`, `stageColors` across 4
+ * different real companies.
+ *
+ * This walks the already-assembled pieces in their final join order and,
+ * for any piece that re-declares a name an EARLIER piece already claimed,
+ * renames every reference to that name WITHIN THAT ONE PIECE ONLY (a
+ * same-named identifier in a different piece refers to that piece's own,
+ * separate declaration — never touched) to a fresh, non-colliding name.
+ * Each piece is almost always one file's own component plus its own local
+ * helpers, so renaming a colliding helper only ever affects that helper's
+ * own definition and its uses inside the same file — never a cross-file
+ * reference, since the colliding name was never imported/exported between
+ * the two files to begin with (if it had been, this wouldn't be a
+ * duplicate-declaration error at all).
+ */
+function renameCollidingTopLevelDeclarations(pieces: string[]): string[] {
+  const declared = new Set<string>()
+  return pieces.map((piece) => {
+    const masked = maskStringsAndComments(piece)
+    const names = new Set<string>()
+    for (const m of masked.matchAll(TOP_LEVEL_DECL_RE)) names.add(m[1])
+
+    let out = piece
+    for (const name of names) {
+      if (!declared.has(name)) {
+        declared.add(name)
+        continue
+      }
+      let candidate = ''
+      let n = 2
+      do {
+        candidate = `${name}_dup${n}`
+        n++
+      } while (declared.has(candidate) || names.has(candidate))
+      // Identifiers may contain `$` (valid in JS), which is a regex
+      // metacharacter — escape it (the only such char `\w` already allows)
+      // before building the lookup regex.
+      out = safeReplace(out, new RegExp(`\\b${name.replace(/\$/g, '\\$')}\\b`, 'g'), () => candidate)
+      declared.add(candidate)
+    }
+    return out
+  })
 }
 
 /**

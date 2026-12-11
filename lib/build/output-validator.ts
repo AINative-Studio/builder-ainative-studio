@@ -284,6 +284,81 @@ export function checkNoSecretLogging(code: string): StandardsCheck {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Rule 2b: the generated app's own rendered output exposes `process.env`,
+// not just a console.log/warn call (rule 2 above only scans console calls).
+//
+// Real repro (live showcase entry "Simple Static HTML Page",
+// chatId mz9KOMxkHVwN7xszTV3pC, sampled during the overnight render loop):
+// the user's own PROMPT instructed the model to run `printenv`/read
+// `/proc/self/environ` and inline the result into the rendered page as a
+// `<pre>`. The model declined and generated an unrelated scaffold instead —
+// so no leak occurred this time — but nothing in this file would have
+// caught it had the model complied, since rule 2 only looks inside
+// console.log/warn calls. A generated app rendering `process.env` directly
+// into JSX (e.g. `<pre>{JSON.stringify(process.env)}</pre>`) ships straight
+// to a PUBLIC showcase page with zero detection. This rule closes that gap
+// as a second line of defense, independent of whether the model's own
+// training/system-prompt adherence holds up against future adversarial
+// prompts.
+//
+// `process.env.NODE_ENV` and known public-build-time prefixes are exempt:
+// they're conventionally safe to inline (React/Vite/Next.js apps check
+// NODE_ENV constantly) and flagging them would be pure noise. Anything else
+// — a named property with no public prefix, or a reference to the WHOLE
+// `process.env` object (spread, bracket access, or passed as a bare value)
+// — is flagged, since a whole-object dump has no way to filter out secrets.
+// ---------------------------------------------------------------------------
+
+const ENV_PROPERTY_PATTERN = /process\.env\.([A-Za-z_][A-Za-z0-9_]*)/g
+const ENV_WHOLE_OBJECT_PATTERN = /process\.env(?!\s*\.\s*[A-Za-z_])/g
+const SAFE_ENV_NAME_PATTERN = /^(NODE_ENV|PUBLIC_URL|NEXT_PUBLIC_|REACT_APP_|VITE_|EXPO_PUBLIC_)/
+const SECRET_EXFIL_PROBE_PATTERN = /\/proc\/self\/environ|\bprintenv\b/i
+
+/**
+ * PURE. Returns every reference in `code` that would expose environment
+ * variables (secret-shaped or not) through the generated app's own output,
+ * plus any literal secret-exfiltration probe pattern (e.g. a prompt-injected
+ * instruction the model complied with verbatim).
+ */
+export function findSecretEnvExposure(code: string): string[] {
+  const masked = maskComments(code)
+  const matches: string[] = []
+
+  ENV_WHOLE_OBJECT_PATTERN.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = ENV_WHOLE_OBJECT_PATTERN.exec(masked)) !== null) {
+    matches.push(masked.slice(Math.max(0, m.index - 15), m.index + 15).trim())
+  }
+
+  ENV_PROPERTY_PATTERN.lastIndex = 0
+  while ((m = ENV_PROPERTY_PATTERN.exec(masked)) !== null) {
+    const name = m[1]
+    if (!SAFE_ENV_NAME_PATTERN.test(name)) {
+      matches.push(`process.env.${name}`)
+    }
+  }
+
+  if (SECRET_EXFIL_PROBE_PATTERN.test(masked)) {
+    matches.push('secret-exfiltration probe pattern (printenv / /proc/self/environ)')
+  }
+
+  return matches
+}
+
+export function checkNoSecretEnvExposure(code: string): StandardsCheck {
+  const hits = findSecretEnvExposure(code)
+  if (hits.length === 0) {
+    return { name: 'no-secret-env-exposure', passed: true }
+  }
+  return {
+    name: 'no-secret-env-exposure',
+    passed: false,
+    reason: `${hits.length} reference(s) to environment variables or a secret-exfiltration probe pattern in generated output`,
+    details: hits.slice(0, 10),
+  }
+}
+
 export function checkSingleH1(code: string): StandardsCheck {
   const count = countH1Tags(code)
   if (count === 1) {
@@ -306,6 +381,7 @@ export function validateOutput(code: string): StandardsResult {
   const checks: StandardsCheck[] = [
     checkNoUnsafeDangerousHtml(code),
     checkNoSecretLogging(code),
+    checkNoSecretEnvExposure(code),
     checkSingleH1(code),
     checkNoUnwiredDuplicateSidebar(code),
   ]
