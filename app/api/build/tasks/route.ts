@@ -49,6 +49,7 @@ import {
   countByStage,
   countCompletedByKind,
   completionKind,
+  staleDecomposedParents,
   filterByStage,
   isTaskStage,
   recurringTaskFromLoop,
@@ -114,10 +115,18 @@ export async function GET(request: NextRequest) {
   // health checks) whether N tasks shipped real work or were just split into
   // more backlog. Surfaced alongside the raw per-stage `counts`, which stay
   // unchanged for existing callers.
+  //
+  // #2238 — a 'decomposed' parent reads as "completed" the instant it's
+  // split, even when its children then sit at `todo` untouched for days (a
+  // real company, shiphive, confirmed stuck this way 2+ days running). Flag
+  // those ids so a health check or dashboard can tell a healthy decomposition
+  // apart from a stuck one; additive, existing callers that ignore the field
+  // see no change.
   return Response.json({
     tasks: withIssueUrls,
     counts: countByStage(all),
     completedBreakdown: countCompletedByKind(all),
+    staleDecomposedTaskIds: staleDecomposedParents(all).map((t) => t.id),
     stages: STAGE_META,
   })
 }
