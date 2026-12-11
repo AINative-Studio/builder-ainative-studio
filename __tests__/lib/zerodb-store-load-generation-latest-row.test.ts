@@ -156,16 +156,67 @@ describe('loadGeneration picks the newest row for a multi-turn chat (younova-cla
   // real quality row silently excluded from the fetched set entirely —
   // confirmed live for issue761-verify (hasCode:true on /showcase, but
   // permanently "Preview Unavailable"). loadChatHistory() reads this exact
-  // same table/filter and already uses limit:100 — this just removes the
-  // unexplained 50-vs-100 asymmetry between the two sibling functions.
-  it('queries with the same row limit (100) loadChatHistory already uses for this table', async () => {
+  // same table/filter and already uses the same limit — this just removes
+  // the unexplained asymmetry between the two sibling functions.
+  // #2245 — raised 100 → 500 (matching the limit several other call sites
+  // against this same /query endpoint already use) after #2134's own two
+  // named repro chat_ids (graintrack, a-waitlist-landing-page-for-a-premium-
+  // coffee) were confirmed STILL permanently broken 3 days after that fix
+  // shipped — the leading theory being these chat_ids simply exceed the old
+  // 100-row window.
+  it('queries with the same row limit (500) loadChatHistory already uses for this table', async () => {
     fetchMock.mockResolvedValueOnce(okResponse({ data: [] }))
     await loadGeneration('chat-limit-check')
     expect(fetchMock).toHaveBeenCalledTimes(1)
     const [, init] = fetchMock.mock.calls[0]
     const sentBody = JSON.parse(init.body)
-    expect(sentBody.limit).toBe(100)
+    expect(sentBody.limit).toBe(500)
     expect(sentBody.filters).toEqual({ chat_id: 'chat-limit-check' })
+  })
+
+  // #2245 — a chat_id whose row count exactly hits the query limit is
+  // indistinguishable, from the response alone, from one that has MORE rows
+  // sitting outside the fetched window (the exact mechanism this issue
+  // suspects for graintrack/coffee-waitlist). No ZeroDB access exists in
+  // this sandbox to confirm row counts for real chat_ids, so this leaves a
+  // log breadcrumb a future run (or a human with ZeroDB access) can grep
+  // production logs for instead of re-deriving the hypothesis from scratch.
+  it('warns when the fetched row count exactly equals the query limit (possible truncation)', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const rows = Array.from({ length: 500 }, (_, i) => ({
+      row_data: {
+        chat_id: 'chat-at-limit',
+        created_at: `2026-11-${String((i % 28) + 1).padStart(2, '0')}T00:00:00.000Z`,
+        generated_code: 'export default function App(){ return null }',
+        code_length: 10,
+      },
+    }))
+    fetchMock.mockResolvedValueOnce(okResponse({ data: rows }))
+    await loadGeneration('chat-at-limit')
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('chat-at-limit'))
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('#2245'))
+    warnSpy.mockRestore()
+  })
+
+  it('does not warn when the fetched row count is below the query limit (no false positive)', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    fetchMock.mockResolvedValueOnce(
+      okResponse({
+        data: [
+          {
+            row_data: {
+              chat_id: 'chat-below-limit',
+              created_at: '2026-11-10T00:00:00.000Z',
+              generated_code: 'export default function App(){ return null }',
+              code_length: 10,
+            },
+          },
+        ],
+      }),
+    )
+    await loadGeneration('chat-below-limit')
+    expect(warnSpy).not.toHaveBeenCalled()
+    warnSpy.mockRestore()
   })
 
   // #2134 — confirmed live for 2/25 sampled showcase entries (graintrack,
