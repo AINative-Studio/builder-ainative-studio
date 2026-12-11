@@ -113,7 +113,7 @@ function findBacktickEnd(code: string, openIdx: number): number {
  * comment becomes a space (newlines left as real newlines), so the regexes
  * below can be safely applied while still reporting correct match offsets.
  */
-function maskStringsCommentsAndTemplates(code: string): string {
+export function maskStringsCommentsAndTemplates(code: string): string {
   let out = ''
   let i = 0
   while (i < code.length) {

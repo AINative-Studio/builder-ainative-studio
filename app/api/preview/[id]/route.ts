@@ -9,7 +9,7 @@ import { stubTruncatedFiles, stubMissingLocalComponents } from '@/lib/sandpack/b
 import { getFiles as getFilesV2 } from '@/lib/preview-store-v2'
 import { convertTemplateLiteralAttrsToConcat } from '@/lib/build/template-literal-to-concat'
 import { dedupeProvidedComponents } from '@/lib/build/dedupe-provided-components'
-import { stripExportsAndBasicTypes } from '@/lib/build/strip-exports-and-types'
+import { stripExportsAndBasicTypes, maskStringsCommentsAndTemplates } from '@/lib/build/strip-exports-and-types'
 import { detectUnknownJsxTags } from '@/lib/build/detect-unknown-jsx-tags'
 import { extractSingleFencedCode } from '@/lib/build/extract-single-fenced-code'
 import type { FounderScopedPrimitive } from '@/lib/build/primitive-credentials'
@@ -53,13 +53,29 @@ export { mintPreviewPrimitiveTokens, FOUNDER_SCOPED_PRIMITIVES }
  * shared, string/comment-aware bracket-scanner (#1710) fixes this without
  * changing behavior for an interface with no nested braces (same brace
  * found either way).
+ *
+ * Also comment/string-blind at the HEAD match itself, same class as
+ * #1947's stripExportsAndBasicTypes fix but never applied here: `headRe`
+ * used to run against the raw, unmasked `code`, so displayed page copy
+ * like `"Tip: write interface Config { in your types file"` false-matched
+ * as a real interface declaration. The scanner then walked forward from
+ * that in-string position looking for the matching `}` and — since the
+ * string itself has no closing brace — kept going past the string into
+ * real code, deleting everything up to the next real `}` it found (e.g.
+ * the component function's own closing brace), corrupting or outright
+ * truncating an otherwise-valid component. Fixed by running `headRe`
+ * against a masked copy (same `maskStringsCommentsAndTemplates` used by
+ * stripExportsAndBasicTypes) so a decoy match inside a string/comment is
+ * invisible to it, while still slicing/returning from the original `code`
+ * (masking is position- and length-preserving, so offsets stay valid).
  */
 export function stripTypeScriptInterfaces(code: string): string {
+  const masked = maskStringsCommentsAndTemplates(code)
   const headRe = /interface\s+\w+\s*\{/g
   let out = ''
   let lastIndex = 0
   let m: RegExpExecArray | null
-  while ((m = headRe.exec(code))) {
+  while ((m = headRe.exec(masked))) {
     const openIdx = m.index + m[0].length - 1
     const closeIdx = findMatchingBrace(code, openIdx)
     if (closeIdx === -1) continue
