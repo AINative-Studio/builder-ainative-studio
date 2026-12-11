@@ -51,6 +51,7 @@ export async function getUser(email: string): Promise<Array<User>> {
 export async function createUser(
   email: string,
   password: string,
+  signupSource: string = 'builder',
 ): Promise<User[]> {
   try {
     const hashedPassword = generateHashedPassword(password)
@@ -62,6 +63,7 @@ export async function createUser(
         password: hashedPassword,
         workspace_id: DEFAULT_WORKSPACE_ID,
         is_active: true,
+        signup_source: signupSource,
       })
       .returning()
   } catch (error) {

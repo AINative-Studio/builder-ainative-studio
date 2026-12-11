@@ -636,4 +636,81 @@ describe('flatten-multifile (#308)', () => {
       expect(hasLocalImports(appCode)).toBe(false)
     })
   })
+
+  describe('#2267: colliding top-level declarations across sibling files', () => {
+    it('renames a second sibling\'s own same-named top-level const so both coexist, parses cleanly (live repro: categoryColors in Feed.tsx + RecipeDetail.tsx)', () => {
+      const raw = [
+        '// --- FILE: src/App.tsx ---',
+        "import Feed from './components/Feed'",
+        "import RecipeDetail from './components/RecipeDetail'",
+        'export default function App(){ return (<div><Feed/><RecipeDetail/></div>) }',
+        '// --- FILE: src/components/Feed.tsx ---',
+        "import React from 'react'",
+        "const categoryColors = { bread: '#d4a259', pastry: '#7c5cd6' }",
+        "export default function Feed(){ return <div style={{color: categoryColors.bread}}>Feed</div> }",
+        '// --- FILE: src/components/RecipeDetail.tsx ---',
+        "import React from 'react'",
+        "const categoryColors = { bread: '#aaa', pastry: '#bbb' }",
+        "export default function RecipeDetail(){ return <div style={{color: categoryColors.pastry}}>Detail</div> }",
+      ].join('\n')
+      const out = flattenMultiFile(raw)
+      // exactly one unrenamed `categoryColors` declaration remains — the
+      // other was renamed, so Babel no longer sees two bindings of the same
+      // name in the same top-level scope.
+      expect(out.match(/\bconst\s+categoryColors\s*=/g)?.length).toBe(1)
+      expect(out).toMatch(/const\s+categoryColors_dup2\s*=/)
+      // each component's own usage still refers to ITS OWN (possibly
+      // renamed) declaration, not the other file's map.
+      expect(out).toMatch(/categoryColors_dup2\.(bread|pastry)/)
+      expect(() =>
+        babelParse(out, { sourceType: 'script', plugins: ['jsx', 'typescript'] }),
+      ).not.toThrow()
+    })
+
+    it('does not rename anything when no two pieces share a top-level name (no-op, byte-identical for the non-colliding case)', () => {
+      const out = flattenMultiFile(multi)
+      expect(out).not.toMatch(/_dup\d/)
+    })
+
+    it('a decoy same-named identifier inside a string/comment is not mistaken for a real top-level declaration', () => {
+      const raw = [
+        '// --- FILE: src/App.tsx ---',
+        "import Foo from './components/Foo'",
+        'export default function App(){ return <Foo/> }',
+        '// --- FILE: src/components/Foo.tsx ---',
+        "const label = 'const helper = 1'",
+        'export default function Foo(){ return <div>{label}</div> }',
+      ].join('\n')
+      const out = flattenMultiFile(raw)
+      expect(out).not.toMatch(/_dup\d/)
+      expect(() =>
+        babelParse(out, { sourceType: 'script', plugins: ['jsx', 'typescript'] }),
+      ).not.toThrow()
+    })
+
+    it('a third colliding file gets the next free suffix (_dup2, then _dup3)', () => {
+      const raw = [
+        '// --- FILE: src/App.tsx ---',
+        "import A from './components/A'",
+        "import B from './components/B'",
+        "import C from './components/C'",
+        'export default function App(){ return (<div><A/><B/><C/></div>) }',
+        '// --- FILE: src/components/A.tsx ---',
+        "const helper = 1",
+        'export default function A(){ return <div>{helper}</div> }',
+        '// --- FILE: src/components/B.tsx ---',
+        "const helper = 2",
+        'export default function B(){ return <div>{helper}</div> }',
+        '// --- FILE: src/components/C.tsx ---',
+        "const helper = 3",
+        'export default function C(){ return <div>{helper}</div> }',
+      ].join('\n')
+      const out = flattenMultiFile(raw)
+      expect(out).toMatch(/const\s+helper_dup2\s*=\s*2/)
+      expect(out).toMatch(/const\s+helper_dup3\s*=\s*3/)
+      expect(() =>
+        babelParse(out, { sourceType: 'script', plugins: ['jsx', 'typescript'] }),
+      ).not.toThrow()
+    })
+  })
 })

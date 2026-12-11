@@ -1,0 +1,184 @@
+/**
+ * #2331 — fresh-sample render-correctness sweep, methodology-fixed version.
+ *
+ * Every prior ad-hoc "sample N fresh companies from /api/showcase" sweep in
+ * this loop's history (the chain behind #2330, and likely #2134/#2138/#2245/
+ * #2257/#2295-#2298/#2318/#2319) called a bare `GET
+ * /api/generation/{chatId}/files` -> `{"files":null}` (HTTP 404) "confirmed
+ * broken" on its own. That response is the BY-DESIGN shape for the ~third of
+ * companies on the single-file preview path — see
+ * `lib/build/single-file-preview-health.ts`'s doc comment. #2330's own
+ * re-check found all 6 of that run's "confirmed broken" companies were
+ * actually serving a real bundle once checked correctly.
+ *
+ * This script is the replacement for that ad-hoc methodology: it pulls a
+ * random sample straight from the real `/api/showcase` endpoint (so no
+ * manually-curated list goes stale) and runs every result through
+ * `lib/build/fresh-sample-classifier.ts`, which structurally cannot report
+ * "confirmed broken" for a single-file-path company without first checking
+ * the real `/api/preview/{chatId}` response.
+ *
+ * Read-only: only ever issues GET requests against public endpoints. Never
+ * mutates ZeroDB, the backlog, or Gitea, and never regenerates anything.
+ *
+ * Usage:
+ *   npx tsx scripts/sample-fresh-showcase-companies.ts [--count N] [--seed S]
+ *   BUILDER_BASE_URL=http://localhost:3000 npx tsx scripts/sample-fresh-showcase-companies.ts --count 40
+ */
+
+export {}
+
+import { classifyFreshSampleCompany } from '../lib/build/fresh-sample-classifier'
+
+const BASE_URL = process.env.BUILDER_BASE_URL || 'https://builder.ainative.studio'
+const FETCH_TIMEOUT_MS = 15000
+
+interface ShowcaseEntry {
+  slug: string
+  chatId: string
+  createdAt?: string
+}
+
+function parseArgs(argv: string[]): { count: number; seed: number } {
+  let count = 25
+  let seed = Date.now()
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--count' && argv[i + 1]) count = parseInt(argv[++i], 10)
+    if (argv[i] === '--seed' && argv[i + 1]) seed = parseInt(argv[++i], 10)
+  }
+  return { count, seed }
+}
+
+// Deterministic-if-seeded PRNG so a run can be reproduced by passing --seed.
+function mulberry32(seed: number) {
+  let a = seed
+  return () => {
+    a |= 0
+    a = (a + 0x6d2b79f5) | 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+function sample<T>(arr: T[], count: number, rand: () => number): T[] {
+  const copy = [...arr]
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1))
+    ;[copy[i], copy[j]] = [copy[j], copy[i]]
+  }
+  return copy.slice(0, count)
+}
+
+async function fetchAllShowcaseEntries(): Promise<ShowcaseEntry[]> {
+  const res = await fetch(`${BASE_URL}/api/showcase?limit=500`, {
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  })
+  if (!res.ok) throw new Error(`GET /api/showcase HTTP ${res.status}`)
+  const data = await res.json()
+  return (data.entries || []).filter((e: ShowcaseEntry) => !!e.chatId)
+}
+
+async function fetchGenerationFiles(
+  chatId: string,
+): Promise<{ present: boolean; files: Record<string, string> | undefined }> {
+  const res = await fetch(`${BASE_URL}/api/generation/${chatId}/files`, {
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  })
+  if (res.status === 404) return { present: false, files: undefined }
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const data = await res.json()
+  return { present: data.files != null, files: data.files }
+}
+
+async function fetchPreviewHtml(chatId: string): Promise<string | undefined> {
+  try {
+    const res = await fetch(`${BASE_URL}/api/preview/${chatId}`, {
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    })
+    const body = await res.text()
+    return body || undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function main() {
+  const { count, seed } = parseArgs(process.argv.slice(2))
+  const rand = mulberry32(seed)
+
+  console.log(`[sample-fresh-showcase-companies] fetching /api/showcase from ${BASE_URL}`)
+  const all = await fetchAllShowcaseEntries()
+  const picked = sample(all, Math.min(count, all.length), rand)
+  console.log(
+    `[sample-fresh-showcase-companies] sampled ${picked.length}/${all.length} showcase entries (seed=${seed})`,
+  )
+
+  let clean = 0
+  let selfHealed = 0
+  let confirmedBroken = 0
+  let likelyHealthySingleFile = 0
+  let inconclusive = 0
+  let errored = 0
+
+  for (const entry of picked) {
+    const prefix = `  ${entry.slug} (${entry.chatId}):`
+    try {
+      const { present, files } = await fetchGenerationFiles(entry.chatId)
+      // Only fetch the preview page when it's actually needed — i.e. when
+      // there's no files map to validate. This is the one branch #2330's
+      // methodology skipped; skipping it here is the bug this script fixes.
+      const previewHtml = present ? undefined : await fetchPreviewHtml(entry.chatId)
+      const result = classifyFreshSampleCompany(present, files, previewHtml)
+
+      switch (result.verdict) {
+        case 'clean':
+          clean++
+          console.log(`${prefix} CLEAN`)
+          break
+        case 'self_healed':
+          selfHealed++
+          console.log(`${prefix} RAW DEFECT, SELF-HEALED — not a live crash`)
+          break
+        case 'confirmed_broken':
+          confirmedBroken++
+          console.log(`${prefix} CONFIRMED RENDER-BREAKING (multi-file)`)
+          break
+        case 'confirmed_broken_single_file':
+          confirmedBroken++
+          console.log(`${prefix} CONFIRMED BROKEN (single-file) — real server-side pre-validation failure page served`)
+          break
+        case 'likely_healthy_single_file':
+          likelyHealthySingleFile++
+          console.log(`${prefix} likely healthy (single-file, real bundle served, no reliable failure signal)`)
+          break
+        case 'inconclusive':
+          inconclusive++
+          console.log(`${prefix} INCONCLUSIVE — needs manual re-check, do NOT report as confirmed broken`)
+          break
+      }
+    } catch (e) {
+      errored++
+      console.log(`${prefix} ERROR ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+
+  const total = picked.length
+  console.log(
+    `[sample-fresh-showcase-companies] summary: clean=${clean} selfHealed=${selfHealed} ` +
+      `confirmedBroken=${confirmedBroken} likelyHealthySingleFile=${likelyHealthySingleFile} ` +
+      `inconclusive=${inconclusive} errored=${errored} total=${total}`,
+  )
+  if (confirmedBroken > 0) {
+    console.log(
+      `[sample-fresh-showcase-companies] ${confirmedBroken} confirmed-broken company(ies) this run — ` +
+        `cross-check against existing issues (gh api --paginate 'issues?state=all' + exact-string grep, ` +
+        `per #2330's own note that GitHub's fuzzy search gives false-positive dedup matches) before filing new ones.`,
+    )
+  }
+}
+
+main().catch((e) => {
+  console.error('[sample-fresh-showcase-companies] fatal error:', e)
+  process.exit(1)
+})

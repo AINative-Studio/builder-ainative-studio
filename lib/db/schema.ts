@@ -21,6 +21,7 @@ export const users = pgTable('users', {
   workspace_id: uuid('workspace_id').notNull(), // Required in AINative core DB
   is_active: boolean('is_active').notNull().default(true),
   created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  signup_source: varchar('signup_source', { length: 32 }), // #2515: attributes a signup to the product it came from, e.g. 'builder'
 })
 
 export type User = InferSelectModel<typeof users>

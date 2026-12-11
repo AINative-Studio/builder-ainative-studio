@@ -19,6 +19,7 @@ import { NextRequest } from 'next/server'
 import { toE164 } from '@/lib/build/phone'
 import { turnstileEnabled, verifyTurnstileToken } from '@/lib/turnstile'
 import { gclidFromRequest } from '@/lib/build/conversions'
+import { termsFieldsForCore } from '@/lib/build/terms'
 
 export const runtime = 'nodejs'
 
@@ -100,6 +101,10 @@ export async function POST(request: NextRequest) {
             utm_campaign: utm.utm_campaign || undefined,
           },
         },
+        // Refs #2368, core#11496: a phone signup creates an account exactly as
+        // the email one does, so it carries the same acceptance. Shared helper
+        // with the email route so neither can drift into fabricating one.
+        ...termsFieldsForCore(b),
       }),
       signal: AbortSignal.timeout(25000),
     })

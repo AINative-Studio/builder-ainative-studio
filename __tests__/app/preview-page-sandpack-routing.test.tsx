@@ -23,6 +23,10 @@ beforeAll(() => {
  * through shouldUseSandpack() exactly like components/build/artifacts/
  * Preview.tsx already does. Single-file apps are unaffected — no durable
  * files map exists for them, so this always falls through to the iframe.
+ *
+ * #2248-class follow-up: once Sandpack is chosen, this page also mints a
+ * chatId-only dbToken (GET /api/build/sandpack-token) and forwards it +
+ * dbOrigin + chatId into SandpackPreview — see page.tsx's own doc comment.
  */
 
 vi.mock('next/navigation', () => ({
@@ -36,6 +40,7 @@ vi.mock('next/dynamic', () => ({
     // need to confirm PreviewPage renders IT (vs. the iframe) when it should.
     const Stub = (props: any) => {
       ;(globalThis as any).__sandpackStubTriggerTimeout = props.onTimeout
+      ;(globalThis as any).__sandpackStubLastProps = props
       return React.createElement('div', { 'data-testid': 'sandpack-stub', 'data-file-count': Object.keys(props.files || {}).length, 'data-timeout-ms': props.timeoutMs })
     }
     return Stub
@@ -45,6 +50,18 @@ vi.mock('next/dynamic', () => ({
 const fetchMock = vi.fn()
 vi.stubGlobal('fetch', fetchMock)
 
+/** Default no-op for the dbToken mint call — individual tests only care
+ *  about files-fetch behavior unless stated otherwise, and omitting this
+ *  would leave the mock's queue starved the moment Sandpack is chosen. */
+function mockFilesFetch(impl: (url: string) => any) {
+  fetchMock.mockImplementation((url: string) => {
+    if (String(url).includes('/api/build/sandpack-token')) {
+      return Promise.resolve({ ok: true, json: async () => ({ dbToken: '', primitiveTokens: {} }) })
+    }
+    return impl(String(url))
+  })
+}
+
 import PreviewPage from '@/app/preview/[id]/page'
 
 let host: HTMLElement
@@ -52,6 +69,7 @@ let root: Root
 
 beforeEach(() => {
   fetchMock.mockReset()
+  delete (globalThis as any).__sandpackStubLastProps
   host = document.createElement('div')
   document.body.appendChild(host)
 })
@@ -72,7 +90,7 @@ async function renderPage() {
 
 describe('PreviewPage — Sandpack routing (#729)', () => {
   it('renders the iframe (not Sandpack) when the durable files route 404s (single-file app)', async () => {
-    fetchMock.mockResolvedValueOnce({ ok: false, json: async () => ({ files: null }) })
+    mockFilesFetch(() => Promise.resolve({ ok: false, json: async () => ({ files: null }) }))
     await renderPage()
     expect(host.querySelector('iframe')).toBeTruthy()
     expect(host.querySelector('[data-testid="sandpack-stub"]')).toBeFalsy()
@@ -81,17 +99,17 @@ describe('PreviewPage — Sandpack routing (#729)', () => {
   })
 
   it('renders the iframe when the files map has only one real source file (not genuinely multi-file)', async () => {
-    fetchMock.mockResolvedValueOnce({
+    mockFilesFetch(() => Promise.resolve({
       ok: true,
       json: async () => ({ files: { '/App.tsx': 'export default function App(){return null}' } }),
-    })
+    }))
     await renderPage()
     expect(host.querySelector('iframe')).toBeTruthy()
     expect(host.querySelector('[data-testid="sandpack-stub"]')).toBeFalsy()
   })
 
   it('renders SandpackPreview (not the iframe) when the durable files map is genuinely multi-file', async () => {
-    fetchMock.mockResolvedValueOnce({
+    mockFilesFetch(() => Promise.resolve({
       ok: true,
       json: async () => ({
         files: {
@@ -99,7 +117,7 @@ describe('PreviewPage — Sandpack routing (#729)', () => {
           '/src/components/Sidebar.tsx': 'export default function Sidebar(){return null}',
         },
       }),
-    })
+    }))
     await renderPage()
     const stub = host.querySelector('[data-testid="sandpack-stub"]')
     expect(stub).toBeTruthy()
@@ -108,14 +126,14 @@ describe('PreviewPage — Sandpack routing (#729)', () => {
   })
 
   it('falls back to the iframe (never throws) when the durable files fetch fails', async () => {
-    fetchMock.mockRejectedValueOnce(new Error('network down'))
+    mockFilesFetch(() => Promise.reject(new Error('network down')))
     await renderPage()
     expect(host.querySelector('iframe')).toBeTruthy()
     expect(host.querySelector('[data-testid="sandpack-stub"]')).toBeFalsy()
   })
 
-  it('passes a real timeoutMs to SandpackPreview and falls back to the iframe when onTimeout fires — the real preview-system resilience fix, confirmed live on this exact page', async () => {
-    fetchMock.mockResolvedValueOnce({
+  it('mints a chatId-only dbToken and forwards it + dbOrigin + chatId into SandpackPreview once Sandpack is chosen (#2248-class fix)', async () => {
+    mockFilesFetch(() => Promise.resolve({
       ok: true,
       json: async () => ({
         files: {
@@ -123,7 +141,42 @@ describe('PreviewPage — Sandpack routing (#729)', () => {
           '/src/components/Sidebar.tsx': 'export default function Sidebar(){return null}',
         },
       }),
+    }))
+    fetchMock.mockImplementation((url: string) => {
+      if (String(url).includes('/api/build/sandpack-token')) {
+        expect(String(url)).toContain('chatId=test-chat-id')
+        return Promise.resolve({ ok: true, json: async () => ({ dbToken: 'real-token', primitiveTokens: {} }) })
+      }
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          files: {
+            '/src/App.tsx': "import Sidebar from './components/Sidebar'\nexport default function App(){return null}",
+            '/src/components/Sidebar.tsx': 'export default function Sidebar(){return null}',
+          },
+        }),
+      })
     })
+    await renderPage()
+    // A second microtask flush for the token-mint effect, which only starts
+    // once useSandpack flips true from the first fetch's resolved state.
+    await act(async () => { await Promise.resolve() })
+
+    expect((globalThis as any).__sandpackStubLastProps?.dbToken).toBe('real-token')
+    expect((globalThis as any).__sandpackStubLastProps?.chatId).toBe('test-chat-id')
+    expect(typeof (globalThis as any).__sandpackStubLastProps?.dbOrigin).toBe('string')
+  })
+
+  it('passes a real timeoutMs to SandpackPreview and falls back to the iframe when onTimeout fires — the real preview-system resilience fix, confirmed live on this exact page', async () => {
+    mockFilesFetch(() => Promise.resolve({
+      ok: true,
+      json: async () => ({
+        files: {
+          '/src/App.tsx': "import Sidebar from './components/Sidebar'\nexport default function App(){return null}",
+          '/src/components/Sidebar.tsx': 'export default function Sidebar(){return null}',
+        },
+      }),
+    }))
     await renderPage()
 
     const stub = host.querySelector('[data-testid="sandpack-stub"]')

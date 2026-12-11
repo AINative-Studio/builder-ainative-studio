@@ -124,6 +124,30 @@ export const ContactFormSection = () => {
     expect(findTruncatedFiles(files)).toEqual(['/src/components/Broken.tsx'])
   })
 
+  it('flags a block-bodied function cut off right after a generic-typed hook call, not fooled into seeing "JSX" in `useState<string | null>` (real repro: company "a-b2b-sales-crm-for-roofing-contractors", chatId 49AttPLPQ4_5RgIohMhtY, CallLog.tsx)', () => {
+    const files = {
+      '/src/components/CallLog.tsx': `import React, { useState } from 'react'
+export default function CallLog({ calls, refreshCalls, leads, deals }) {
+  const [showAdd, setShowAdd] = useState(false);
+  const [search, setSearch] = useState('');
+  const [callStatus, setCallStatus] = useState<string | null>(null);
+  const [smsStatus, setSmsStatus] = useState<string | null>(null)
+}`,
+    }
+    expect(findTruncatedFiles(files)).toEqual(['/src/components/CallLog.tsx'])
+  })
+
+  it('does not flag a finished component that both uses a generic-typed hook AND renders real lowercase JSX', () => {
+    const files = {
+      '/src/components/Toggle.tsx': `import React, { useState } from 'react'
+export default function Toggle() {
+  const [value, setValue] = useState<string | null>(null);
+  return <div onClick={() => setValue('x')}>{value}</div>
+}`,
+    }
+    expect(findTruncatedFiles(files)).toEqual([])
+  })
+
   it('does not flag a finished .tsx component that implicitly returns JSX with no explicit `return` keyword', () => {
     const files = {
       '/src/components/Footer.tsx': `const Footer = () => (\n  <footer className="site-footer">Real footer</footer>\n)\nexport default Footer`,

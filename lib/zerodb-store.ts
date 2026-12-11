@@ -211,19 +211,38 @@ export async function loadGeneration(chatId: string): Promise<{
     // "no ordering guarantee" comment above) — a real, older quality row
     // could simply be excluded from the fetched set entirely, indistinguishable
     // from "this chat never produced code." loadChatHistory() below reads this
-    // exact same table with this exact same filter and already uses
-    // `limit: 100`; raised to match it here too, removing an unexplained
-    // asymmetry between the two. This narrows but does not eliminate the
-    // exposure window (a chat_id with >100 rows still has it) — a real fix
-    // needs a server-side sort before the limit, if the ZeroDB query API
-    // supports one.
+    // exact same table with this exact same filter and already uses the same
+    // limit; kept in sync here too, removing an unexplained asymmetry between
+    // the two.
+    // #2245 — graintrack and a-waitlist-landing-page-for-a-premium-coffee
+    // (#2134's own named repros) are STILL permanently "Preview Unavailable"
+    // three days after #2134/#2138 shipped, with the same symptom shape —
+    // strong evidence these two chat_ids simply have more rows than the old
+    // `limit: 100` window, so the real quality row never entered the fetched
+    // set at all (the exposure this function's own comment already flagged
+    // as open). Raised to 500 to match the limit several sibling call sites
+    // against this exact `/query` endpoint already use without issue
+    // (referral.ts's MAX_LOAD_REFERRALS, visitor-metrics.ts,
+    // waitlist-metrics.ts) — not a guess at an arbitrary new number. This
+    // narrows but does not eliminate the exposure window (a chat_id with
+    // >500 rows still has it) — a real fix still needs a server-side sort
+    // before the limit, if the ZeroDB query API supports one. The warning
+    // below leaves a breadcrumb so a future run with ZeroDB access can tell
+    // whether a given chat_id is still being truncated.
+    const GENERATION_QUERY_LIMIT = 500
     const result = await zerodbRequest(
       'POST',
       `/v1/projects/${PROJECT_ID}/database/tables/${TABLE_NAME}/query`,
-      { filters: { chat_id: chatId }, limit: 100 }
+      { filters: { chat_id: chatId }, limit: GENERATION_QUERY_LIMIT }
     )
 
-    const rows = (result?.data || [])
+    const fetchedRows = result?.data || []
+    if (fetchedRows.length === GENERATION_QUERY_LIMIT) {
+      console.warn(
+        `[ZeroDB] loadGeneration(${chatId}) fetched exactly the ${GENERATION_QUERY_LIMIT}-row limit — this chat_id may have MORE rows than were returned, and a real quality row could be sitting outside this window (#2245).`,
+      )
+    }
+    const rows = fetchedRows
       .map((r: any) => r.row_data || r)
       .sort((a: any, b: any) => String(a.created_at || '').localeCompare(String(b.created_at || '')))
     if (rows.length > 0) {
@@ -329,13 +348,23 @@ export async function loadChatHistory(chatId: string): Promise<{
 } | null> {
   if (!chatId) return null
   try {
+    // #2245 — kept in sync with loadGeneration()'s own query limit above
+    // (raised 100 → 500) so the two sibling functions reading this same
+    // table/filter don't drift back into the asymmetry #2138 already fixed
+    // once.
+    const CHAT_HISTORY_QUERY_LIMIT = 500
     const result = await zerodbRequest(
       'POST',
       `/v1/projects/${PROJECT_ID}/database/tables/${TABLE_NAME}/query`,
-      { filters: { chat_id: chatId }, limit: 100 },
+      { filters: { chat_id: chatId }, limit: CHAT_HISTORY_QUERY_LIMIT },
       { retries: 1 },
     )
     const rows: any[] = result?.data || []
+    if (rows.length === CHAT_HISTORY_QUERY_LIMIT) {
+      console.warn(
+        `[ZeroDB] loadChatHistory(${chatId}) fetched exactly the ${CHAT_HISTORY_QUERY_LIMIT}-row limit — this chat_id may have more turns than were returned (#2245).`,
+      )
+    }
     const parsed = rows
       .map((r) => r.row_data || r)
       .filter((rd) => rd && rd.chat_id === chatId)
