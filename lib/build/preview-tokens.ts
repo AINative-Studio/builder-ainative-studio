@@ -14,6 +14,11 @@ import { mintAppDataToken } from '@/lib/build/app-data-token'
 import { mintPrimitiveProxyToken } from '@/lib/build/primitive-proxy-token'
 import { hasFounderCredential, type FounderScopedPrimitive } from '@/lib/build/primitive-credentials'
 
+// Kept in sync manually with app/api/db/[table]/route.ts's own copy (and
+// visitor-metrics.ts's, waitlist-metrics.ts's, etc.) — same established
+// pattern already used repo-wide for this constant, not a new one.
+const SHARED_PROJECT_ID = process.env.ZERODB_PROJECT_ID || '5dfbc60c-7463-4e21-ac68-9bbe536f9adf'
+
 // Kept in sync manually with lib/build/primitive-credentials.ts's
 // FounderScopedPrimitive union — see the original route file's own doc
 // comment (app/api/preview/[id]/route.ts) for the live-incident history
@@ -43,13 +48,35 @@ async function resolveAppForPreviewToken(slug: string) {
  * /api/db calls to ITS OWN ZeroDB project — but ONLY if the slug's
  * registered chatId matches THIS preview id (the binding check: naming
  * someone else's slug on your own preview mints nothing).
+ *
+ * A company with no dedicated `zerodbProjectId` (unprovisioned — the common
+ * case per visitor-metrics.ts's own doc comment) used to make this return
+ * '' outright. That's correct for app/api/db/[table]/route.ts's own
+ * same-origin callers (an ABSENT token there already falls back to the
+ * shared project, by design), but it silently breaks every Sandpack
+ * (multi-file) rendering of that company: lib/sandpack/db-token-shim.ts's
+ * sandpackDbTokenShim() requires a truthy `token` before injecting ANYTHING
+ * — with no token, the shim that rewrites this app's relative `/api/db/*`
+ * calls to the real Builder origin (needed because the Sandpack bundler
+ * iframe is a genuinely different origin, see that file's doc comment) is
+ * never injected at all, so those calls 404 against the bundler's own
+ * origin instead, AND the deterministic visitor-tracking beacon (#2135)
+ * never fires either — found while checking governing-priority item 2b on
+ * two real unprovisioned companies (`beacon`, `luminary`, confirmed via the
+ * public `/api/build/provision?slug=` endpoint). Minting a token for the
+ * SHARED project instead (exactly what an absent token already resolves to
+ * server-side, per app/api/db/[table]/route.ts's resolveProject() comment:
+ * "A token can legitimately name the shared project too") keeps the shim
+ * always-truthy for a matched binding, so the origin-rewrite + beacon fire
+ * for every company, provisioned or not.
  */
 export async function mintPreviewDbToken(slug: string | null, previewId: string): Promise<string> {
   if (!slug || !/^[a-z0-9-]{1,64}$/i.test(slug)) return ''
   try {
     const entry = await resolveAppForPreviewToken(slug)
-    if (!entry || entry.chatId !== previewId || !entry.zerodbProjectId) return ''
-    return mintAppDataToken(entry.zerodbProjectId, slug, Math.floor(Date.now() / 1000))
+    if (!entry || entry.chatId !== previewId) return ''
+    const projectId = entry.zerodbProjectId || SHARED_PROJECT_ID
+    return mintAppDataToken(projectId, slug, Math.floor(Date.now() / 1000))
   } catch {
     return ''
   }

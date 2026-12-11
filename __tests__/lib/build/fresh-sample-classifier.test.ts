@@ -1,0 +1,64 @@
+import { describe, it, expect } from 'vitest'
+import { classifyFreshSampleCompany, isConfirmedBroken } from '@/lib/build/fresh-sample-classifier'
+
+/**
+ * #2331 — the core regression this module exists to prevent: a bare
+ * `files:null` 404 must never classify as "confirmed broken" on its own.
+ * See #2330 for the live repro (6/6 "confirmed broken" companies turned out
+ * to be serving a real bundle once actually checked).
+ */
+
+const REAL_FAILURE_PAGE = `
+<h1 style="font-size:20px">This build needs another pass</h1>
+<button id="regen">Regenerate this app</button>
+`
+
+const REAL_BUNDLE_HTML = `
+<script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+<script type="text/babel">function App() { return null }</script>
+`
+
+describe('classifyFreshSampleCompany', () => {
+  it('a files:null 404 with no preview fetch is inconclusive, never confirmed_broken', () => {
+    const result = classifyFreshSampleCompany(false, undefined, undefined)
+    expect(result.verdict).toBe('inconclusive')
+    expect(isConfirmedBroken(result.verdict)).toBe(false)
+  })
+
+  it('a files:null 404 with a real bundle preview is likely_healthy_single_file, not confirmed_broken (#2330 regression)', () => {
+    const result = classifyFreshSampleCompany(false, undefined, REAL_BUNDLE_HTML)
+    expect(result.verdict).toBe('likely_healthy_single_file')
+    expect(isConfirmedBroken(result.verdict)).toBe(false)
+  })
+
+  it('a files:null 404 with the real server-side failure page is confirmed_broken_single_file', () => {
+    const result = classifyFreshSampleCompany(false, undefined, REAL_FAILURE_PAGE)
+    expect(result.verdict).toBe('confirmed_broken_single_file')
+    expect(isConfirmedBroken(result.verdict)).toBe(true)
+  })
+
+  it('a files:null 404 with a non-conclusive preview response (neither signal) is inconclusive', () => {
+    const result = classifyFreshSampleCompany(false, undefined, '<html><body>unrelated</body></html>')
+    expect(result.verdict).toBe('inconclusive')
+    expect(isConfirmedBroken(result.verdict)).toBe(false)
+  })
+
+  it('a present files map with a clean build is clean', () => {
+    const result = classifyFreshSampleCompany(true, { 'App.tsx': 'export default function App() { return null }' }, undefined)
+    expect(result.verdict).toBe('clean')
+    expect(result.isSingleFileFlow).toBe(false)
+  })
+
+  it('a present files map with a missing-import defect that self-heals is self_healed', () => {
+    const result = classifyFreshSampleCompany(
+      true,
+      {
+        'App.tsx': `import Hero from './Hero'\nexport default function App() { return <Hero /> }`,
+        'Hero.tsx': `export default function Hero() { return <div>hi</div> }`,
+      },
+      undefined,
+    )
+    expect(['clean', 'self_healed']).toContain(result.verdict)
+    expect(result.isSingleFileFlow).toBe(false)
+  })
+})

@@ -103,6 +103,20 @@ describe('queries.ts — users', () => {
       expect(result).toEqual([{ id: '1', email: 'new@b.com' }])
     })
 
+    it('#2515: defaults signup_source to builder when not provided', async () => {
+      chain.__setResolveValue([{ id: '1', email: 'new@b.com' }])
+      await createUser('new@b.com', 'plaintext-pw')
+      const insertedValues = chain.values.mock.calls[0][0]
+      expect(insertedValues.signup_source).toBe('builder')
+    })
+
+    it('#2515: honors an explicit signup_source', async () => {
+      chain.__setResolveValue([{ id: '1', email: 'new@b.com' }])
+      await createUser('new@b.com', 'plaintext-pw', 'some-other-source')
+      const insertedValues = chain.values.mock.calls[0][0]
+      expect(insertedValues.signup_source).toBe('some-other-source')
+    })
+
     it('rethrows and logs when insert fails', async () => {
       const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
       chain.__setRejectValue(new Error('unique violation'))

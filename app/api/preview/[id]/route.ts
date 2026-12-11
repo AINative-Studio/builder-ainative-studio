@@ -5,10 +5,11 @@ import { googleFontsUrl } from '@/lib/theme-system'
 import { validateJavaScriptCode, sanitizeForSandpack } from '@/lib/code-validator'
 import { detectRootComponent, applyComponentRewrite } from '@/lib/component-detector'
 import { flattenMultiFile, flattenParsedFiles } from '@/lib/build/flatten-multifile'
+import { stubTruncatedFiles, stubMissingLocalComponents } from '@/lib/sandpack/build-files'
 import { getFiles as getFilesV2 } from '@/lib/preview-store-v2'
 import { convertTemplateLiteralAttrsToConcat } from '@/lib/build/template-literal-to-concat'
 import { dedupeProvidedComponents } from '@/lib/build/dedupe-provided-components'
-import { stripExportsAndBasicTypes } from '@/lib/build/strip-exports-and-types'
+import { stripExportsAndBasicTypes, maskStringsCommentsAndTemplates } from '@/lib/build/strip-exports-and-types'
 import { detectUnknownJsxTags } from '@/lib/build/detect-unknown-jsx-tags'
 import { extractSingleFencedCode } from '@/lib/build/extract-single-fenced-code'
 import type { FounderScopedPrimitive } from '@/lib/build/primitive-credentials'
@@ -52,13 +53,29 @@ export { mintPreviewPrimitiveTokens, FOUNDER_SCOPED_PRIMITIVES }
  * shared, string/comment-aware bracket-scanner (#1710) fixes this without
  * changing behavior for an interface with no nested braces (same brace
  * found either way).
+ *
+ * Also comment/string-blind at the HEAD match itself, same class as
+ * #1947's stripExportsAndBasicTypes fix but never applied here: `headRe`
+ * used to run against the raw, unmasked `code`, so displayed page copy
+ * like `"Tip: write interface Config { in your types file"` false-matched
+ * as a real interface declaration. The scanner then walked forward from
+ * that in-string position looking for the matching `}` and — since the
+ * string itself has no closing brace — kept going past the string into
+ * real code, deleting everything up to the next real `}` it found (e.g.
+ * the component function's own closing brace), corrupting or outright
+ * truncating an otherwise-valid component. Fixed by running `headRe`
+ * against a masked copy (same `maskStringsCommentsAndTemplates` used by
+ * stripExportsAndBasicTypes) so a decoy match inside a string/comment is
+ * invisible to it, while still slicing/returning from the original `code`
+ * (masking is position- and length-preserving, so offsets stay valid).
  */
 export function stripTypeScriptInterfaces(code: string): string {
+  const masked = maskStringsCommentsAndTemplates(code)
   const headRe = /interface\s+\w+\s*\{/g
   let out = ''
   let lastIndex = 0
   let m: RegExpExecArray | null
-  while ((m = headRe.exec(code))) {
+  while ((m = headRe.exec(masked))) {
     const openIdx = m.index + m[0].length - 1
     const closeIdx = findMatchingBrace(code, openIdx)
     if (closeIdx === -1) continue
@@ -70,10 +87,36 @@ export function stripTypeScriptInterfaces(code: string): string {
   return out
 }
 
-export function dbTokenShim(token: string, primitiveTokens: Partial<Record<FounderScopedPrimitive | 'contentworkflow', string>> = {}): string {
+export function dbTokenShim(
+  token: string,
+  primitiveTokens: Partial<Record<FounderScopedPrimitive | 'contentworkflow', string>> = {},
+  chatId?: string,
+): string {
   if (!token && Object.keys(primitiveTokens).length === 0) return ''
+  // #2135 ported to the single-file preview path: sandpackDbTokenShim()
+  // (lib/sandpack/db-token-shim.ts) already fires this same deterministic,
+  // platform-injected visitor-pageview beacon for every Sandpack-rendered
+  // company, specifically because the generation prompt's own
+  // fetch('/api/db/visitors', ...) instruction is probabilistic (an LLM
+  // either omits the call entirely or writes a `path` that never actually
+  // matches the chatId the founder's VisitorsPanel reads back by). That
+  // same root cause applies identically here — this route is the OTHER
+  // real render path (the single-file flow, ~a third of the live
+  // showcase per single-file-preview-health.ts's own doc comment) — but
+  // this shim never got the equivalent fix. Confirmed live (overnight
+  // render/dashboard-integrity loop, 2026-11-29): 5 of 9 sampled
+  // single-file-path companies have ZERO occurrences of '/api/db/visitors'
+  // anywhere in their served HTML — no beacon fires for them at all, with
+  // no platform backstop. Unconditional and same-origin here (unlike the
+  // Sandpack shim, this route is already served from builder.ainative.studio
+  // itself, so no absolute-URL rewrite is needed) — fires once per page
+  // load, guarded only on having a real token to authenticate the write.
+  const visitorBeacon = token && chatId
+    ? `try{of(${JSON.stringify('/api/db/visitors')},{method:'POST',headers:{'Content-Type':'application/json','x-ainative-db-token':${JSON.stringify(token)}},body:JSON.stringify({path:'/api/preview/'+${JSON.stringify(chatId)},ts:new Date().toISOString()})}).catch(function(){});}catch(e){}`
+    : ''
   return `<script>(function(){
   var T=${JSON.stringify(token)};var PT=${JSON.stringify(primitiveTokens)};var of=window.fetch;
+  ${visitorBeacon}
   window.fetch=function(input,init){
     try{
       var u=typeof input==='string'?input:((input&&input.url)||'');
@@ -123,6 +166,33 @@ export async function GET(
     durableFiles = null
   }
 
+  // #1994/#2153/#2251 — ALWAYS re-check ZeroDB's durable `files` map when the
+  // per-process V2 store (2-hour TTL, see lib/preview-store-v2.ts) came up
+  // empty, not only inside the `if (!content)` branch below. `content`
+  // (lib/preview-store.ts's getPreview) is a SEPARATE per-process cache with
+  // NO TTL — once a replica has served (or generated) a broken preview for
+  // this id even once, `content` stays warm on it forever, so the old
+  // `!content`-gated ZeroDB lookup never runs again for that replica, and a
+  // later fix to the durable `files` map (completeness-backfill, a
+  // regenerate, …) is never picked up. Confirmed live: driftly's `files` map
+  // is healthy right now (16 real components) while its cached preview still
+  // serves the original broken generatedCode byte-for-byte — this is why
+  // #2155 (the files-map-over-generatedCode preference below) didn't resolve
+  // it. Cache the fetched row in `zerodbGen` so the `!content` branch below
+  // can reuse it instead of double-querying.
+  let zerodbGen: Awaited<ReturnType<typeof import('@/lib/zerodb-store').loadGeneration>> = null
+  if (!durableFiles || Object.keys(durableFiles).length === 0) {
+    try {
+      const { loadGeneration } = await import('@/lib/zerodb-store')
+      zerodbGen = await loadGeneration(id)
+      if (zerodbGen?.files && Object.keys(zerodbGen.files).length > 0) {
+        durableFiles = zerodbGen.files
+      }
+    } catch (e) {
+      console.warn('[Preview] ZeroDB durable-files refresh failed:', e)
+    }
+  }
+
   // Prefer RE-RENDERING from live code over any frozen SSR HTML. A frozen SSR
   // snapshot (from getSSRPreview) captured before a renderer fix serves the OLD
   // broken HTML forever — the #1 reason old previews stayed blank after the
@@ -132,7 +202,7 @@ export async function GET(
     const ssrHtml = getSSRPreview(id)
     if (ssrHtml) {
       console.log(`[Preview] No live code — serving frozen SSR HTML for ${id} (${ssrHtml.length}b)`)
-      return new Response(ssrHtml.replace(/<head([^>]*)>/i, `<head$1>${dbTokenShim(dbToken, primitiveTokens)}`), {
+      return new Response(ssrHtml.replace(/<head([^>]*)>/i, `<head$1>${dbTokenShim(dbToken, primitiveTokens, id)}`), {
         headers: {
           'Content-Type': 'text/html; charset=utf-8',
           'X-Frame-Options': 'SAMEORIGIN',
@@ -150,8 +220,10 @@ export async function GET(
   // ZeroDB is the single source of truth per the no-dedicated-DB directive.
   if (!content) {
     try {
-      const { loadGeneration } = await import('@/lib/zerodb-store')
-      const gen = await loadGeneration(id)
+      const gen = zerodbGen ?? await (async () => {
+        const { loadGeneration } = await import('@/lib/zerodb-store')
+        return loadGeneration(id)
+      })()
       if ((!durableFiles || Object.keys(durableFiles).length === 0) && gen?.files && Object.keys(gen.files).length > 0) {
         durableFiles = gen.files
       }
@@ -174,7 +246,7 @@ export async function GET(
         console.log(`[Preview] Restored code from ZeroDB for ID: ${id} (re-rendering with current template)${gen.designSystemId ? `, design system: ${gen.designSystemId}` : ''}`)
       } else if (gen?.ssrHtml) {
         console.log(`[Preview] No code — serving SSR HTML from ZeroDB for ID: ${id}`)
-        return new Response(gen.ssrHtml.replace(/<head([^>]*)>/i, `<head$1>${dbTokenShim(dbToken, primitiveTokens)}`), {
+        return new Response(gen.ssrHtml.replace(/<head([^>]*)>/i, `<head$1>${dbTokenShim(dbToken, primitiveTokens, id)}`), {
           headers: {
             'Content-Type': 'text/html; charset=utf-8',
             'X-Frame-Options': 'SAMEORIGIN',
@@ -311,7 +383,26 @@ export async function GET(
   // meaningful with >1 entries — a single-entry map carries no multi-file
   // boundary information the text-based path below doesn't already handle.
   if (durableFiles && Object.keys(durableFiles).length > 1) {
-    componentCode = flattenParsedFiles(durableFiles)
+    // Confirmed live (2026-11-28, a-b2b-sales-crm-for-roofing-contractors/
+    // f4k20l): this route is the exact fallback StandalonePreviewFrame/
+    // ShowcaseThumbnail/the standalone /preview/[id] page all use when
+    // shouldUseSandpack(files) is false OR the real Sandpack render times
+    // out (15s/8s watchdog, a documented real CodeSandbox/unpkg hang risk —
+    // see those components' own doc comments). Sandpack's own path always
+    // self-heals a truncated file or a missing local import before
+    // rendering (buildSandpackFiles() → stubTruncatedFiles()/
+    // stubMissingLocalComponents()) — this route didn't, so a company whose
+    // ONLY defect is one of those two self-healable shapes rendered fine in
+    // Sandpack but showed this route's fabricated "needs another pass"
+    // error page to any visitor who landed on the fallback. Apply the same
+    // two repairs (on a shallow clone — durableFiles may be a shared
+    // in-memory cache entry from getFilesV2()) so this fallback matches
+    // what the primary render path already does, instead of being a
+    // strictly worse copy of it.
+    const healedFiles = { ...durableFiles }
+    stubTruncatedFiles(healedFiles, new Set())
+    stubMissingLocalComponents(healedFiles)
+    componentCode = flattenParsedFiles(healedFiles)
     console.log(`[Preview] Using durable files map (not generatedCode) → single module (${componentCode.length} chars)`)
   }
 
@@ -791,7 +882,7 @@ window.__DETECTED_COMPONENT_NAME__ = "${detectedComponentName}";
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Preview</title>
-    ${dbTokenShim(dbToken, primitiveTokens)}
+    ${dbTokenShim(dbToken, primitiveTokens, id)}
     <!-- Google Fonts: the founder's chosen design system, or Inter+Poppins default -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>

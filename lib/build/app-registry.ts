@@ -597,6 +597,22 @@ export async function setAppLifecycle(
 }
 
 /**
+ * Correct a company's `track` classification (#2232, #2287) — e.g. repairing
+ * a company that was flipped to `track: 'app'` by the pre-#2150 registerApp()
+ * corruption and is now wrongly 307-redirected to /login on its public
+ * `/build/{slug}` URL. Appends an updated row carrying the existing
+ * registration plus the corrected track, so resolveApp() (latest-wins)
+ * reflects it. No-op (returns false) if the slug isn't registered / already
+ * gone. Idempotent: re-setting the same track is a successful no-op.
+ */
+export async function setAppTrack(slug: string, track: 'app' | 'company'): Promise<boolean> {
+  const existing = await requireVerifiedApp('setAppTrack', slug)
+  if (!existing) return false
+  if ((existing.track || 'app') === track) return true
+  return registerApp({ ...existing, track })
+}
+
+/**
  * Persist a bring-your-own connected domain on a company (#53). Appends an updated
  * row carrying the existing entry plus the founder's connected domain, the Railway
  * customDomain id, and the last-observed status, so resolveApp() (latest-wins)
