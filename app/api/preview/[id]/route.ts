@@ -124,6 +124,33 @@ export async function GET(
     durableFiles = null
   }
 
+  // #1994/#2153/#2251 — ALWAYS re-check ZeroDB's durable `files` map when the
+  // per-process V2 store (2-hour TTL, see lib/preview-store-v2.ts) came up
+  // empty, not only inside the `if (!content)` branch below. `content`
+  // (lib/preview-store.ts's getPreview) is a SEPARATE per-process cache with
+  // NO TTL — once a replica has served (or generated) a broken preview for
+  // this id even once, `content` stays warm on it forever, so the old
+  // `!content`-gated ZeroDB lookup never runs again for that replica, and a
+  // later fix to the durable `files` map (completeness-backfill, a
+  // regenerate, …) is never picked up. Confirmed live: driftly's `files` map
+  // is healthy right now (16 real components) while its cached preview still
+  // serves the original broken generatedCode byte-for-byte — this is why
+  // #2155 (the files-map-over-generatedCode preference below) didn't resolve
+  // it. Cache the fetched row in `zerodbGen` so the `!content` branch below
+  // can reuse it instead of double-querying.
+  let zerodbGen: Awaited<ReturnType<typeof import('@/lib/zerodb-store').loadGeneration>> = null
+  if (!durableFiles || Object.keys(durableFiles).length === 0) {
+    try {
+      const { loadGeneration } = await import('@/lib/zerodb-store')
+      zerodbGen = await loadGeneration(id)
+      if (zerodbGen?.files && Object.keys(zerodbGen.files).length > 0) {
+        durableFiles = zerodbGen.files
+      }
+    } catch (e) {
+      console.warn('[Preview] ZeroDB durable-files refresh failed:', e)
+    }
+  }
+
   // Prefer RE-RENDERING from live code over any frozen SSR HTML. A frozen SSR
   // snapshot (from getSSRPreview) captured before a renderer fix serves the OLD
   // broken HTML forever — the #1 reason old previews stayed blank after the
@@ -151,8 +178,10 @@ export async function GET(
   // ZeroDB is the single source of truth per the no-dedicated-DB directive.
   if (!content) {
     try {
-      const { loadGeneration } = await import('@/lib/zerodb-store')
-      const gen = await loadGeneration(id)
+      const gen = zerodbGen ?? await (async () => {
+        const { loadGeneration } = await import('@/lib/zerodb-store')
+        return loadGeneration(id)
+      })()
       if ((!durableFiles || Object.keys(durableFiles).length === 0) && gen?.files && Object.keys(gen.files).length > 0) {
         durableFiles = gen.files
       }
