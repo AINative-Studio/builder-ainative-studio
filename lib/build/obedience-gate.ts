@@ -425,6 +425,23 @@ function hasNoOpCtaButton(code: string): boolean {
   // find the tag's real closing `>` fixes that without changing behavior
   // for attributes with no expression containers (same `>` found either
   // way).
+  //
+  // Real, live false-NEGATIVE found this run (#2300, coppice): `hasHandler`
+  // used to also accept a bare `data-agent-action="..."` attribute as proof
+  // of real behavior. That attribute is purely agent-discoverability
+  // metadata (professional-prompt.ts's own item-13 instruction always shows
+  // it added to an ALREADY-real button, e.g. `<button onClick={...}
+  // data-agent-action="add-item">`) — nothing in the generated app or its
+  // runtime ever reads it to dispatch a click (confirmed: every other real
+  // usage in this codebase, e.g. chat-messages.tsx's feedback buttons, pairs
+  // it with a real onClick). coppice's "Get Early Access" `<Button
+  // data-agent-action="get-early-access">` (no onClick prop at all, and its
+  // own ui/Button.tsx just spreads `...props` onto a plain `<button>`) does
+  // genuinely nothing when a real visitor clicks it, but the attribute alone
+  // satisfied `hasHandler` and hid it from both this check and
+  // hasFakeButtonGap. Dropped it from the signal; a real handler still needs
+  // onClick/href regardless of whether the element also carries agent
+  // metadata.
   const openTagRe = /<(button|a)\b/gi
   let match: RegExpExecArray | null
   while ((match = openTagRe.exec(code))) {
@@ -438,7 +455,7 @@ function hasNoOpCtaButton(code: string): boolean {
     if (!textMatch) continue
     const text = textMatch[1]
     if (!CTA_BUTTON_TEXT.test(text)) continue
-    const hasHandler = /onClick=|href=|data-agent-action=/.test(attrs)
+    const hasHandler = /onClick=|href=/.test(attrs)
     if (!hasHandler) return true
   }
   return false
