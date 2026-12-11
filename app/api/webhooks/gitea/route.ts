@@ -162,6 +162,7 @@ export async function POST(req: NextRequest) {
           repository: payload.repository,
         },
         result.verdict,
+        result.summary,
       )
         .then((syncResult) => {
           if (!syncResult.ok) console.error('[gitea-webhook] task sync failed:', syncResult.reason)

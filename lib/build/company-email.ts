@@ -30,6 +30,7 @@
  */
 
 import { sendViaResend } from '@/lib/build/resend-client'
+import { renderEmailShell, htmlToText } from '@/lib/build/email-shell'
 
 const FROM_DOMAIN = process.env.COMPANY_EMAIL_FROM_DOMAIN || 'noreply@ainative.studio'
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || 'https://builder.ainative.studio'
@@ -92,34 +93,32 @@ export async function sendCompanyEmail(
  * permanent backend is live at signup — that exact class of overclaim was
  * #748's root cause and must not be reintroduced here.
  */
+/**
+ * core#11174: now wrapped in the shared Builder email shell (real header/
+ * logo, sans-serif body, bounded 600px width + mobile breakpoint, branded
+ * footer with the legal entity + postal address) instead of a bare
+ * monospace `<div>`, with a real text/plain alternative. This is a one-off
+ * transactional send (not a recurring digest), so it deliberately carries no
+ * unsubscribe link, matching core's render_transactional's own opt-in
+ * convention for one-off sends.
+ */
 export function renderWelcomeEmail(companyName: string, slug: string): { subject: string; html: string; text: string } {
   const previewUrl = `${APP_URL}/build/${slug}`
   const subject = `${companyName} is live — here's what happens next`
-  const text = [
-    `Hey — Cody here. I just finished building ${companyName}, and it's live right now as a working preview:`,
-    ``,
-    previewUrl,
-    ``,
-    `That preview is a real, interactive app — create/read/update/delete and search all work through the ` +
-      `platform's data layer already, not a mockup. What's still ahead is the permanent, production side: your ` +
-      `own dedicated cloud project, real user authentication, and (if you want one) a custom domain. That kicks ` +
-      `off automatically as you keep using the dashboard, or you can trigger it yourself any time from ` +
-      `"Provision cloud" on your dashboard.`,
-    ``,
-    `From here, I keep working on ${companyName} in the background — a nightly loop that picks up backlog items ` +
-      `on their own, and once you're enrolled you'll start getting a daily standup email from me with what moved.`,
-    ``,
-    `Come back to your dashboard any time: ${previewUrl}`,
-    ``,
-    `— Cody`,
-  ].join('\n')
-  const html = `<div style="font-family:'IBM Plex Mono',ui-monospace,monospace;max-width:520px;margin:0 auto;color:#141414;line-height:1.55">
-  <p style="font-size:15px">Hey — Cody here. I just finished building <strong>${escapeHtml(companyName)}</strong>, and it's live right now as a working preview.</p>
-  <p style="margin:24px 0"><a href="${previewUrl}" style="background:#ec3013;color:#fff;padding:12px 20px;text-decoration:none;font-weight:600;border-radius:0;display:inline-block">Open ${escapeHtml(companyName)} →</a></p>
-  <p style="font-size:15px">That preview is a real, interactive app — create/read/update/delete and search all work through the platform's data layer already, not a mockup. What's still ahead is the permanent, production side: your own dedicated cloud project, real user authentication, and (if you want one) a custom domain. That kicks off automatically as you keep using the dashboard, or you can trigger it yourself any time from "Provision cloud" on your dashboard.</p>
-  <p style="font-size:15px">From here, I keep working on ${escapeHtml(companyName)} in the background — a nightly loop that picks up backlog items on their own, and once you're enrolled you'll start getting a daily standup email from me with what moved.</p>
-  <p style="font-size:15px">— Cody</p>
-</div>`
+
+  const bodyHtml = `<p style="margin:0 0 16px 0;">Hey — Cody here. I just finished building <strong>${escapeHtml(companyName)}</strong>, and it's live right now as a working preview.</p>
+  <p style="margin:0 0 16px 0;">That preview is a real, interactive app — create/read/update/delete and search all work through the platform's data layer already, not a mockup. What's still ahead is the permanent, production side: your own dedicated cloud project, real user authentication, and (if you want one) a custom domain. That kicks off automatically as you keep using the dashboard, or you can trigger it yourself any time from "Provision cloud" on your dashboard.</p>
+  <p style="margin:0 0 16px 0;">From here, I keep working on ${escapeHtml(companyName)} in the background — a nightly loop that picks up backlog items on their own, and once you're enrolled you'll start getting a daily standup email from me with what moved.</p>
+  <p style="margin:24px 0 0 0;">— Cody</p>`
+
+  const html = renderEmailShell({
+    title: subject,
+    bodyHtml,
+    ctaUrl: previewUrl,
+    ctaLabel: `Open ${companyName} →`,
+  })
+  const text = htmlToText(html)
+
   return { subject, html, text }
 }
 

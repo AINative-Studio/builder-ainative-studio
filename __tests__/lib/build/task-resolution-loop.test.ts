@@ -29,10 +29,12 @@ vi.mock('@/lib/build/app-registry', () => ({ resolveApp: h.resolveApp }))
 import {
   runTaskResolutions,
   MAX_TASKS_PER_COMPANY_PER_RUN,
+  MAX_OVERSIZED_SPLITS_PER_RUN,
   maxTasksForTier,
   TASK_LIMIT_BY_TIER,
   FREE_TIER_TASK_LIMIT,
   isStaleInProgress,
+  hasBeenAttempted,
 } from '@/lib/build/task-resolution-loop'
 import type { BuildTask } from '@/lib/build/task-store'
 
@@ -116,6 +118,34 @@ describe('runTaskResolutions (#433)', () => {
     h.resolveTask.mockResolvedValue({ ok: true, stage: 'completed' })
     await runTaskResolutions('a::b', 'my-co')
     expect(h.resolveTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'older' }), 'my-co')
+  })
+
+  it('#2291 — a never-attempted task is selected over an older task that has already been attempted and deferred back to todo, even though the deferred one is FIFO-older', async () => {
+    h.listTasks.mockResolvedValue([
+      // Already attempted at least once (updatedAt moved past createdAt —
+      // e.g. a prior night's Gitea-400 "Stuck" defer) — FIFO-oldest, but
+      // must not win the single free-tier slot over fresh work.
+      task({ id: 'stuck-oldest', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' }),
+      // Never attempted — createdAt === updatedAt — filed 14 days later but
+      // must go first per #2291.
+      task({ id: 'fresh-newer', createdAt: '2026-01-15T00:00:00.000Z', updatedAt: '2026-01-15T00:00:00.000Z' }),
+    ])
+    h.resolveTask.mockResolvedValue({ ok: true, stage: 'completed' })
+    await runTaskResolutions('a::b', 'my-co')
+    expect(h.resolveTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'fresh-newer' }), 'my-co')
+    expect(h.resolveTask).not.toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'stuck-oldest' }), 'my-co')
+  })
+
+  it('#2291 — still retries an already-attempted task when every fresh task has already had a turn this run (capacity left over)', async () => {
+    h.listTasks.mockResolvedValue([
+      task({ id: 'stuck-oldest', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' }),
+      task({ id: 'fresh-newer', createdAt: '2026-01-15T00:00:00.000Z', updatedAt: '2026-01-15T00:00:00.000Z' }),
+    ])
+    h.resolveTask.mockResolvedValue({ ok: true, stage: 'completed' })
+    const res = await runTaskResolutions('a::b', 'my-co', 'starter') // limit 3 — both fit
+    expect(res.attempted).toBe(2)
+    expect(h.resolveTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'fresh-newer' }), 'my-co')
+    expect(h.resolveTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'stuck-oldest' }), 'my-co')
   })
 
   it('never throws when listing tasks fails', async () => {
@@ -340,17 +370,22 @@ describe('runTaskResolutions skips oversized (needsSplit) tasks (#903)', () => {
  * the due list.
  */
 describe('runTaskResolutions calls splitTask on oversized (needsSplit) tasks (#904)', () => {
-  it('calls splitTask for every todo task estimated at 3, 5, or 8', async () => {
+  it('calls splitTask for every todo task estimated at 3, 5, or 8, up to the #2302 per-run cap', async () => {
     h.listTasks.mockResolvedValue([
       task({ id: 't3', storyPoints: 3 }),
       task({ id: 't5', storyPoints: 5 }),
       task({ id: 't8', storyPoints: 8 }),
     ])
     await runTaskResolutions('a::b', 'my-co')
-    expect(h.splitTask).toHaveBeenCalledTimes(3)
+    // #2302 — only MAX_OVERSIZED_SPLITS_PER_RUN (2) of these 3 oversized
+    // tasks get split this run; the 3rd (oldest-first tiebreak: array order)
+    // stays untouched for a future run. See the dedicated #2302 describe
+    // block below for the cap's own behavior coverage.
+    expect(MAX_OVERSIZED_SPLITS_PER_RUN).toBe(2)
+    expect(h.splitTask).toHaveBeenCalledTimes(2)
     expect(h.splitTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 't3' }), expect.objectContaining({ slug: 'my-co' }))
     expect(h.splitTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 't5' }), expect.objectContaining({ slug: 'my-co' }))
-    expect(h.splitTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 't8' }), expect.objectContaining({ slug: 'my-co' }))
+    expect(h.splitTask).not.toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 't8' }), expect.anything())
   })
 
   it('#1928 — resolves the company gitOrg once per run and passes it through to splitTask for every oversized child', async () => {
@@ -423,6 +458,61 @@ describe('runTaskResolutions calls splitTask on oversized (needsSplit) tasks (#9
     h.resolveTask.mockResolvedValue({ ok: true, stage: 'completed' })
     const res = await runTaskResolutions('a::b', 'my-co', 'starter')
     expect(res.attempted).toBe(2)
+  })
+})
+
+/**
+ * #2302 — before this cap, every oversized `todo` task was split every run
+ * with no limit, so decomposition could fan out faster than resolution could
+ * ever work the backlog down (confirmed live at 1600+ stuck tasks for one
+ * company). MAX_OVERSIZED_SPLITS_PER_RUN bounds how many oversized parents
+ * get split per run, oldest-first — the rest stay `todo` for a future run.
+ */
+describe('runTaskResolutions caps oversized-task splitting per run (#2302)', () => {
+  it('never calls splitTask more than MAX_OVERSIZED_SPLITS_PER_RUN times in one run, even with many oversized tasks', async () => {
+    h.listTasks.mockResolvedValue([
+      task({ id: 'o1', storyPoints: 5, createdAt: '2026-01-01T00:00:00.000Z' }),
+      task({ id: 'o2', storyPoints: 5, createdAt: '2026-01-02T00:00:00.000Z' }),
+      task({ id: 'o3', storyPoints: 5, createdAt: '2026-01-03T00:00:00.000Z' }),
+      task({ id: 'o4', storyPoints: 5, createdAt: '2026-01-04T00:00:00.000Z' }),
+      task({ id: 'o5', storyPoints: 5, createdAt: '2026-01-05T00:00:00.000Z' }),
+    ])
+    await runTaskResolutions('a::b', 'my-co')
+    expect(h.splitTask).toHaveBeenCalledTimes(MAX_OVERSIZED_SPLITS_PER_RUN)
+  })
+
+  it('picks the OLDEST oversized tasks first, leaving newer ones untouched for a future run', async () => {
+    h.listTasks.mockResolvedValue([
+      task({ id: 'newest', storyPoints: 5, createdAt: '2026-01-03T00:00:00.000Z' }),
+      task({ id: 'oldest', storyPoints: 5, createdAt: '2026-01-01T00:00:00.000Z' }),
+      task({ id: 'middle', storyPoints: 5, createdAt: '2026-01-02T00:00:00.000Z' }),
+    ])
+    await runTaskResolutions('a::b', 'my-co')
+    expect(h.splitTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'oldest' }), expect.anything())
+    expect(h.splitTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'middle' }), expect.anything())
+    expect(h.splitTask).not.toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'newest' }), expect.anything())
+  })
+
+  it('an oversized task left unsplit by the cap is never handed to resolveTask either — it just waits, still todo', async () => {
+    h.listTasks.mockResolvedValue([
+      task({ id: 'o1', storyPoints: 5, createdAt: '2026-01-01T00:00:00.000Z' }),
+      task({ id: 'o2', storyPoints: 5, createdAt: '2026-01-02T00:00:00.000Z' }),
+      task({ id: 'o3', storyPoints: 5, createdAt: '2026-01-03T00:00:00.000Z' }),
+    ])
+    h.resolveTask.mockResolvedValue({ ok: true, stage: 'completed' })
+    const res = await runTaskResolutions('a::b', 'my-co')
+    expect(h.resolveTask).not.toHaveBeenCalled()
+    expect(res.attempted).toBe(0)
+  })
+
+  it('the cap applies independently of plan tier — a higher tier does not decompose faster', async () => {
+    h.listTasks.mockResolvedValue([
+      task({ id: 'o1', storyPoints: 8, createdAt: '2026-01-01T00:00:00.000Z' }),
+      task({ id: 'o2', storyPoints: 8, createdAt: '2026-01-02T00:00:00.000Z' }),
+      task({ id: 'o3', storyPoints: 8, createdAt: '2026-01-03T00:00:00.000Z' }),
+    ])
+    await runTaskResolutions('a::b', 'my-co', 'enterprise')
+    expect(h.splitTask).toHaveBeenCalledTimes(MAX_OVERSIZED_SPLITS_PER_RUN)
   })
 })
 
@@ -544,6 +634,28 @@ describe('runTaskResolutions with a resolved plan tier (#908)', () => {
  * isStaleInProgress()/the reap step in runTaskResolutions() recover it to a
  * real, honest `failed` row instead.
  */
+describe('hasBeenAttempted (#2291 — FIFO starvation signal)', () => {
+  it('is false when createdAt and updatedAt are equal (never attempted)', () => {
+    expect(hasBeenAttempted({ createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' })).toBe(false)
+  })
+
+  it('is true when updatedAt is after createdAt (at least one defer write happened)', () => {
+    expect(hasBeenAttempted({ createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' })).toBe(true)
+  })
+
+  it('is false when updatedAt is missing (treated as never attempted, never wrongly deprioritized)', () => {
+    expect(hasBeenAttempted({ createdAt: '2026-01-01T00:00:00.000Z', updatedAt: undefined as unknown as string })).toBe(false)
+  })
+
+  it('is false when createdAt is missing (cannot compare, never wrongly deprioritized)', () => {
+    expect(hasBeenAttempted({ createdAt: undefined as unknown as string, updatedAt: '2026-01-01T00:00:00.000Z' })).toBe(false)
+  })
+
+  it('is false when updatedAt is unexpectedly before createdAt (malformed data, never wrongly deprioritized)', () => {
+    expect(hasBeenAttempted({ createdAt: '2026-01-02T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' })).toBe(false)
+  })
+})
+
 describe('isStaleInProgress (orphaned in_progress recovery)', () => {
   it('is false for a non-in_progress task regardless of age', () => {
     expect(isStaleInProgress(task({ stage: 'todo', updatedAt: '2000-01-01T00:00:00.000Z' }))).toBe(false)

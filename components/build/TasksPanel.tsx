@@ -193,6 +193,11 @@ export function TasksPanel({ companyId }: { companyId: string }) {
                     split into sub-tasks
                   </span>
                 )}
+                {t.parentTaskId && (
+                  <span className="m-chip m-task-subtask" data-testid="task-subtask-chip">
+                    sub-task
+                  </span>
+                )}
                 <span className="m-chip m-task-source" data-testid="task-source">{SOURCE_LABEL[t.source]}</span>
               </div>
               <p className="m-task-title" data-testid="task-title">{t.title}</p>
@@ -219,6 +224,11 @@ export function TasksPanel({ companyId }: { companyId: string }) {
             {selected.stage === 'completed' && selected.completionKind === 'decomposed' && (
               <span className="m-chip m-task-decomposed" data-testid="task-detail-completion-kind">
                 split into sub-tasks — not shipped code
+              </span>
+            )}
+            {selected.parentTaskId && (
+              <span className="m-chip m-task-subtask" data-testid="task-detail-subtask-chip">
+                sub-task of {selected.parentTaskId}
               </span>
             )}
             <button className="btn-ghost m-task-detail-close" data-testid="task-detail-close" onClick={() => setSelected(null)}>
