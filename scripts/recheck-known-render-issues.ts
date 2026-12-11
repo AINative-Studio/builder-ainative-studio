@@ -130,6 +130,12 @@ export const TRACKED_COMPANIES: TrackedCompany[] = [
     issueRef: '#2021, #2029, #2031, #2220',
     note: 'Raw App.tsx uses TaskList with zero import — genuinely self-healed by buildLocalDefaultExportMap()\'s default-export sibling injector (confirmed #2220). Same before/after-#2220 note as revela above.',
   },
+  {
+    label: 'complete-assistant-to-every-job-requirement-for-a',
+    chatId: 'pIUnAyNPc8FNYe_4nUznd',
+    issueRef: '#2254',
+    note: 'Raw MemoryPanel.tsx ends mid-fetch()-handler, no return/export — genuinely self-healed by stubTruncatedFiles() before Sandpack sees it, same mechanism as #2013/#2119/#2161/#2252\'s repros.',
+  },
 ]
 
 async function fetchGenerationFiles(chatId: string): Promise<Record<string, string> | undefined> {
