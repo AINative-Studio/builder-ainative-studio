@@ -107,6 +107,12 @@ export const TRACKED_COMPANIES: TrackedCompany[] = [
     note: 'Same Sandpack-stub protection as wallkind above — see that note.',
   },
   {
+    label: 'baking-app (i-want-a-baking-app)',
+    chatId: 'Wh_zT11GXvWlKlDMCuwzT',
+    issueRef: '#2252',
+    note: 'RecipeDetail.tsx ends mid-JSX with no return/export — same truncated-component shape as wallkind/Hexlock above. Confirmed selfHealed:true (stubTruncatedFiles() repairs it before Sandpack sees it), not a live crash.',
+  },
+  {
     label: 'driftly',
     chatId: '94PwzN2gZ_8H9CovLRI9_',
     issueRef: '#2151, #2221',
@@ -123,6 +129,12 @@ export const TRACKED_COMPANIES: TrackedCompany[] = [
     chatId: 'hN2q6yoEMkCXzrcbm-5-6',
     issueRef: '#2021, #2029, #2031, #2220',
     note: 'Raw App.tsx uses TaskList with zero import — genuinely self-healed by buildLocalDefaultExportMap()\'s default-export sibling injector (confirmed #2220). Same before/after-#2220 note as revela above.',
+  },
+  {
+    label: 'complete-assistant-to-every-job-requirement-for-a',
+    chatId: 'pIUnAyNPc8FNYe_4nUznd',
+    issueRef: '#2254',
+    note: 'Raw MemoryPanel.tsx ends mid-fetch()-handler, no return/export — genuinely self-healed by stubTruncatedFiles() before Sandpack sees it, same mechanism as #2013/#2119/#2161/#2252\'s repros.',
   },
 ]
 

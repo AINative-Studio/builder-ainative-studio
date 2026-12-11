@@ -72,6 +72,7 @@ import { sendOtp, sendOtpEmail, verifyOtp, toE164, checkOtpRateLimit } from '@/l
 import { recordFounderPhone, markFounderPhoneVerified } from '@/lib/build/founder-phones'
 import { loadAnonDraft, deleteAnonDraft } from '@/lib/build/anon-drafts'
 import { turnstileEnabled, verifyTurnstileToken } from '@/lib/turnstile'
+import { termsFieldsForCore } from '@/lib/build/terms'
 
 export const runtime = 'nodejs'
 
@@ -267,6 +268,13 @@ export async function POST(request: NextRequest) {
             utm_campaign: utm.utm_campaign || undefined,
           },
         },
+        // Refs #2368, core#11496: the affirmative terms acceptance core records
+        // as one terms_acceptances row per document, keyed to the new user.
+        // TOP-LEVEL, not inside `ext` — core reads these off UserCreate directly.
+        // termsFieldsForCore() returns {} unless accept_terms is LITERALLY true
+        // AND a version accompanies it, so an acceptance is never fabricated for
+        // a client that did not send one.
+        ...termsFieldsForCore(b),
       }),
       signal: AbortSignal.timeout(25000),
     })

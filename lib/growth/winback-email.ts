@@ -15,6 +15,7 @@
 import { listAllApps, type AppEntry } from '@/lib/build/app-registry'
 import { getAinativeApiKey } from '@/lib/build/env-keys'
 import { sendViaResend as sendViaResendShared } from '@/lib/build/resend-client'
+import { renderEmailShell, htmlToText } from '@/lib/build/email-shell'
 
 const AINATIVE_API = process.env.AINATIVE_API_URL || 'https://api.ainative.studio'
 const API_KEY = getAinativeApiKey()
@@ -177,32 +178,33 @@ function unsubUrl(email: string): string {
   return u.toString()
 }
 
+/**
+ * core#11174: now wrapped in the shared Builder email shell (real header/
+ * logo, sans-serif body, bounded 600px width + mobile breakpoint, branded
+ * footer with the legal entity + postal address), with the unsubscribe link
+ * handled by the shell's own footer slot rather than a hand-rolled line, and
+ * a real text/plain alternative.
+ */
 export function renderWinbackEmail(t: WinbackTarget): { subject: string; html: string; text: string } {
   const cta = ctaUrl(t.slug)
   const unsub = unsubUrl(t.email)
   const subject = `◇ ${t.companyName} is still here when you're ready`
   const line = t.tagline ? ` — ${t.tagline}` : ''
-  const text = [
-    `Remember ${t.companyName}${line}?`,
-    ``,
-    `You started something. It's saved exactly where you left it, and your build allowance has refreshed — so there's room to pick it back up whenever it suits you.`,
-    ``,
-    `Jump back in: ${cta}`,
-    ``,
-    `No pressure. When you're ready to share it, publishing your company is free.`,
-    ``,
-    `— Cody`,
-    ``,
-    `Unsubscribe: ${unsub}`,
-  ].join('\n')
-  const html = `<div style="font-family:'IBM Plex Mono',ui-monospace,monospace;max-width:520px;margin:0 auto;color:#141414;line-height:1.55">
-  <p style="font-size:15px">Remember <strong>${escapeHtml(t.companyName)}</strong>${line ? ' — ' + escapeHtml(t.tagline || '') : ''}?</p>
-  <p style="font-size:15px">You started something. It's saved exactly where you left it, and your build allowance has refreshed — so there's room to pick it back up whenever it suits you.</p>
-  <p style="margin:28px 0"><a href="${cta}" style="background:#ec3013;color:#fff;padding:12px 20px;text-decoration:none;font-weight:600;border-radius:0;display:inline-block">Jump back in →</a></p>
-  <p style="font-size:14px;color:#555">No pressure. When you're ready to share it, publishing your company is free.</p>
-  <p style="font-size:15px">— Cody</p>
-  <p style="font-size:11px;color:#999;margin-top:32px">You're getting this because you built a company on AINative Builder. <a href="${unsub}" style="color:#999">Unsubscribe</a>.</p>
-</div>`
+
+  const bodyHtml = `<p style="margin:0 0 16px 0;">Remember <strong>${escapeHtml(t.companyName)}</strong>${line ? ' — ' + escapeHtml(t.tagline || '') : ''}?</p>
+  <p style="margin:0 0 16px 0;">You started something. It's saved exactly where you left it, and your build allowance has refreshed — so there's room to pick it back up whenever it suits you.</p>
+  <p style="margin:0;font-size:13px;color:#7d7979;">No pressure. When you're ready to share it, publishing your company is free.</p>
+  <p style="margin:24px 0 0 0;">— Cody</p>`
+
+  const html = renderEmailShell({
+    title: subject,
+    bodyHtml,
+    ctaUrl: cta,
+    ctaLabel: 'Jump back in →',
+    unsubscribeUrl: unsub,
+  })
+  const text = htmlToText(html)
+
   return { subject, html, text }
 }
 

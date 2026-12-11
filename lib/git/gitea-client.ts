@@ -86,6 +86,7 @@ export interface GiteaRepo {
   private: boolean
   clone_url: string // https clone URL — persisted as gitRepoUrl on the AppEntry
   html_url: string
+  default_branch?: string // Gitea's own notion of the repo's default ref (#2202 self-heal)
 }
 
 // ---------------------------------------------------------------------------
@@ -1162,6 +1163,15 @@ export function isGiteaTreeLookupError(err: unknown): err is GiteaTreeLookupErro
  * Skips files over MAX_FETCHABLE_FILE_BYTES and anything the base64 decode
  * fails on (binary content) — callers get a best-effort source-file map, not
  * a byte-perfect mirror of the repo.
+ *
+ * #2202 self-heal: a 400 (as opposed to 404) from the tree lookup is Gitea's
+ * documented response for a ref that cannot be resolved to any tree at all —
+ * which can happen when the repo's real default branch isn't `branch` (every
+ * real caller passes the hardcoded default, 'main'). Before treating that as
+ * a genuine failure, ask Gitea what the repo's actual `default_branch` is and
+ * retry the tree lookup with it once. This only self-heals the "wrong branch
+ * name" hypothesis; any other cause of the 400 (e.g. the default branch
+ * itself has no commits) still throws GiteaTreeLookupError, unchanged.
  */
 export async function fetchRepoFiles(
   org: string,
@@ -1171,11 +1181,25 @@ export async function fetchRepoFiles(
   if (!configured() || !org || !repo) return null
   const repoName = repoNameForSlug(repo)
 
-  const treeRes = await giteaFetch(
-    `/repos/${encodeURIComponent(org)}/${encodeURIComponent(repoName)}/git/trees/${encodeURIComponent(branch)}?recursive=true`,
+  let effectiveBranch = branch
+  let treeRes = await giteaFetch(
+    `/repos/${encodeURIComponent(org)}/${encodeURIComponent(repoName)}/git/trees/${encodeURIComponent(effectiveBranch)}?recursive=true`,
     { method: 'GET' },
   )
   if (treeRes.status === 404) return null
+
+  if (treeRes.status === 400) {
+    const repoInfo = await getRepo(org, repoName).catch(() => null)
+    if (repoInfo?.default_branch && repoInfo.default_branch !== effectiveBranch) {
+      effectiveBranch = repoInfo.default_branch
+      treeRes = await giteaFetch(
+        `/repos/${encodeURIComponent(org)}/${encodeURIComponent(repoName)}/git/trees/${encodeURIComponent(effectiveBranch)}?recursive=true`,
+        { method: 'GET' },
+      )
+      if (treeRes.status === 404) return null
+    }
+  }
+
   if (!treeRes.ok) throw new GiteaTreeLookupError(org, repoName, treeRes.status)
   const tree = (await treeRes.json()) as GiteaTreeResponse
 
@@ -1185,7 +1209,7 @@ export async function fetchRepoFiles(
   for (const blob of blobs) {
     try {
       const contentRes = await giteaFetch(
-        `/repos/${encodeURIComponent(org)}/${encodeURIComponent(repoName)}/contents/${encodeURIComponent(blob.path)}?ref=${encodeURIComponent(branch)}`,
+        `/repos/${encodeURIComponent(org)}/${encodeURIComponent(repoName)}/contents/${encodeURIComponent(blob.path)}?ref=${encodeURIComponent(effectiveBranch)}`,
         { method: 'GET' },
       )
       if (!contentRes.ok) continue
