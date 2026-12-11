@@ -172,6 +172,97 @@ describe('checkRenderHealth', () => {
     expect(result.clean).toBe(true)
     expect(result.singleFileFlowUncovered).toBe(false)
   })
+
+  /**
+   * #2261 follow-up — checkRenderHealth() previously only ran
+   * findMissingLocalImports/findTruncatedFiles as explicit raw detectors
+   * (plus validateJavaScriptCode's general check). #2261's own showcase-wide
+   * sweep used completeness-gate.ts's full 6-detector set, including 3
+   * (findUndeclaredJsxComponents, findMissingDefaultExports,
+   * findMissingReactHookImports, findShadcnComponentsImportedFromLucide —
+   * well, 4) this function silently never ran, so a company whose ONLY
+   * defect was one of those read as a false `clean`/no-raw-defect verdict.
+   * These cases pin that the full 6-detector set is now wired, both raw and
+   * self-heal-aware.
+   */
+  it('flags a local module imported as default but exporting only named bindings (the #2259-adjacent findMissingDefaultExports shape)', () => {
+    const files = {
+      '/src/App.tsx': `import Footer from './components/Footer'\nexport default function App() {\n  return <div><Footer /></div>\n}`,
+      '/src/components/Footer.tsx': `export const Footer = () => <footer>Hi</footer>`,
+    }
+    const result = checkRenderHealth(files)
+    expect(result.missingDefaultExports).toContain('./components/Footer')
+    expect(result.clean).toBe(false)
+    // buildSandpackFiles()'s fixExportShapeMismatches() redirects this exact
+    // bare-default/named-only shape to the real named export, so it never
+    // reaches a real visitor as a crash.
+    expect(result.builtMissingDefaultExports).toEqual([])
+    expect(result.selfHealed).toBe(true)
+    expect(result.confirmedRenderBreaking).toBe(false)
+  })
+
+  it('flags a React hook called with zero import of it anywhere in the file (the #2259/#2260 Schedule.tsx shape)', () => {
+    const files = {
+      '/src/App.tsx': `import Schedule from './components/Schedule'\nexport default function App() {\n  return <div><Schedule /></div>\n}`,
+      '/src/components/Schedule.tsx': `export default function Schedule() {\n  const [open, setOpen] = useState(false);\n  return <div>{open ? 'yes' : 'no'}</div>\n}`,
+    }
+    const result = checkRenderHealth(files)
+    expect(result.missingReactHookImports).toContain('useState')
+    expect(result.clean).toBe(false)
+    // buildSandpackFiles() has a per-file (not just mainCode) hook-import
+    // auto-injector that prepends `import React, { useState } from 'react'`
+    // to exactly this shape.
+    expect(result.builtMissingReactHookImports).toEqual([])
+    expect(result.selfHealed).toBe(true)
+    expect(result.confirmedRenderBreaking).toBe(false)
+  })
+
+  it('flags a shadcn primitive imported from lucide-react instead of its real bundle (the findShadcnComponentsImportedFromLucide shape)', () => {
+    // CardHeader (not a plain "Button"/"Badge") — SHADCN_COMPOUND_NAMES is
+    // deliberately restricted to compound, sub-component-shaped names with
+    // no realistic lucide-icon counterpart (see completeness-gate.ts's own
+    // doc comment on that set).
+    const files = {
+      '/src/App.tsx': `import { CardHeader } from 'lucide-react'\nexport default function App() {\n  return <CardHeader>Hi</CardHeader>\n}`,
+    }
+    const result = checkRenderHealth(files)
+    expect(result.shadcnFromLucide).toContain('CardHeader')
+    expect(result.clean).toBe(false)
+    // buildSandpackFiles() detaches a shadcn name from any import whose path
+    // isn't one of its real bundle paths and re-adds it from the correct
+    // './components/ui/*' module, so this never throws for a real visitor.
+    expect(result.builtShadcnFromLucide).toEqual([])
+    expect(result.selfHealed).toBe(true)
+    expect(result.confirmedRenderBreaking).toBe(false)
+  })
+
+  /**
+   * #2261 follow-up, found live (lumenware-tagline company, 2026-11-29): a
+   * shadcn compound name imported from 'lucide-react' but never actually
+   * rendered as JSX anywhere is a dead, harmless import — ES module interop
+   * silently binds it to `undefined`, which only throws if something
+   * actually renders `<Name/>`. buildSandpackFiles()'s own detach/re-import
+   * safety nets deliberately only touch a name matching `<Name[\s/>]` for
+   * exactly this reason, so an unused bad import is correctly left alone
+   * (nothing to fix) rather than "still broken." Treating raw persistence
+   * of this detector's hit as automatic crash evidence — without checking
+   * JSX usage — produced exactly this false positive before this test was
+   * added; survivesSelfHeal must rely on builtValidationError (which DOES
+   * check JSX usage) for this detector class, not builtShadcnFromLucide's
+   * raw length alone.
+   */
+  it('does NOT report confirmedRenderBreaking for a shadcn name imported from lucide-react but never rendered as JSX (dead import, harmless)', () => {
+    const files = {
+      '/src/App.tsx': `import { CardHeader } from 'lucide-react'\nexport default function App() {\n  return <div>Hi</div>\n}`,
+    }
+    const result = checkRenderHealth(files)
+    // Raw detector correctly still flags the bad import shape — a real,
+    // worth-fixing generation-quality defect, just not a live crash.
+    expect(result.shadcnFromLucide).toContain('CardHeader')
+    expect(result.clean).toBe(false)
+    expect(result.confirmedRenderBreaking).toBe(false)
+    expect(result.selfHealed).toBe(true)
+  })
 })
 
 describe('buildFileMarkerBlob', () => {
