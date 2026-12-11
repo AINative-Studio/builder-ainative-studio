@@ -36,6 +36,7 @@
 
 import { listVisitors, type VisitorEntry } from '@/lib/build/visitor-metrics'
 import { listWaitlist, type WaitlistEntry } from '@/lib/build/waitlist-metrics'
+import { renderEmailShell, htmlToText } from '@/lib/build/email-shell'
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || 'https://builder.ainative.studio'
 
@@ -100,6 +101,12 @@ function escapeHtml(s: string): string {
  * honest "nothing new today" line, never a fabricated/generic status (#1607's
  * confirmed honesty rule). Cody's voice (◇, first-person, Modernist plain),
  * matching winback-email.ts's established template conventions.
+ *
+ * core#11174: now wrapped in the shared Builder email shell (real header/
+ * logo, sans-serif body, bounded 600px width + mobile breakpoint, branded
+ * footer with the legal entity + postal address) instead of a bare
+ * monospace `<div>`, with a real text/plain alternative carrying the same
+ * content and the action URL.
  */
 export function renderTrialEngagementEmail(t: TrialEngagementTarget): { subject: string; html: string; text: string } {
   const cta = ctaUrl(t.slug)
@@ -123,22 +130,19 @@ export function renderTrialEngagementEmail(t: TrialEngagementTarget): { subject:
     ? `${t.companyName} picked up ${activityLine} in the last day. It's real — your app is live and working right now.`
     : `No new activity for ${t.companyName} in the last day. Your app is still live and collecting real data whenever someone visits.`
 
-  const text = [
-    bodyLine,
-    ``,
-    `See it live: ${cta}`,
-    ``,
-    `This trial is running on a renewed, free key — when you're ready, upgrading keeps it running without any usage limit.`,
-    ``,
-    `— Cody`,
-  ].join('\n')
+  const footerLine = `This trial is running on a renewed, free key — when you're ready, upgrading keeps it running without any usage limit.`
 
-  const html = `<div style="font-family:'IBM Plex Mono',ui-monospace,monospace;max-width:520px;margin:0 auto;color:#141414;line-height:1.55">
-  <p style="font-size:15px">${escapeHtml(bodyLine)}</p>
-  <p style="margin:28px 0"><a href="${cta}" style="background:#ec3013;color:#fff;padding:12px 20px;text-decoration:none;font-weight:600;border-radius:0;display:inline-block">See it live →</a></p>
-  <p style="font-size:14px;color:#555">This trial is running on a renewed, free key — when you're ready, upgrading keeps it running without any usage limit.</p>
-  <p style="font-size:15px">— Cody</p>
-</div>`
+  const bodyHtml = `<p style="margin:0 0 16px 0;">${escapeHtml(bodyLine)}</p>
+  <p style="margin:0;font-size:13px;color:#7d7979;">${escapeHtml(footerLine)}</p>
+  <p style="margin:24px 0 0 0;">— Cody</p>`
+
+  const html = renderEmailShell({
+    title: subject,
+    bodyHtml,
+    ctaUrl: cta,
+    ctaLabel: 'See it live →',
+  })
+  const text = htmlToText(html)
 
   return { subject, html, text }
 }

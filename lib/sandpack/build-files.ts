@@ -271,6 +271,47 @@ function detachFromWrongPathImport(code: string, name: string, acceptableModules
 }
 
 /**
+ * #1099 item 8 / #2416: the placeholder `/App.tsx` content `buildSandpackFiles()`
+ * synthesizes when a generation produced no App.tsx/page.tsx anywhere. Exported
+ * so callers that re-verify a company's render health (e.g.
+ * `lib/build/render-health-recheck.ts`) can tell "this company's REAL content
+ * is clean" apart from "this company has never had real content at all, and
+ * is only not crashing because this exact stub is standing in for it" — the
+ * two were indistinguishable from the outside before this export existed,
+ * which let `checkRenderHealth()` report `clean: true` for a company whose
+ * real page is this placeholder (confirmed live for `giaQamGeJTIlfG-xfxqY7`
+ * / "Mendr", unfixed since its 2026-09-14 generation despite #1099 item 8
+ * being closed — that fix made the PREVIEW degrade gracefully, it never
+ * re-ran the generation itself).
+ */
+export const NO_ENTRYPOINT_FALLBACK = [
+  "import React from 'react'",
+  'export default function App() {',
+  '  return (',
+  "    <div style={{ display: 'flex', minHeight: '100vh', alignItems: 'center', justifyContent: 'center', padding: '2rem', textAlign: 'center', fontFamily: 'system-ui, sans-serif' }}>",
+  '      <div>',
+  "        <h1 style={{ fontSize: '1.25rem', fontWeight: 600, marginBottom: '0.5rem' }}>This page hasn't been generated yet</h1>",
+  "        <p style={{ color: '#666' }}>No landing page content was produced for this company. Try regenerating, or check back shortly.</p>",
+  '      </div>',
+  '    </div>',
+  '  )',
+  '}',
+  '',
+].join('\n')
+
+/**
+ * True when `code` is the `NO_ENTRYPOINT_FALLBACK` stub `buildSandpackFiles()`
+ * serves in place of a real `/App.tsx` — checked by this unique marker string
+ * rather than exact equality, because `code` may have passed through this
+ * same function's own downstream no-op passes (React-import / default-export
+ * / dedupe safety nets) after the fallback was assigned, which don't change
+ * its meaning but can change its exact text.
+ */
+export function isNoEntrypointFallback(code: string | undefined): boolean {
+  return !!code && code.includes("This page hasn't been generated yet")
+}
+
+/**
  * Build the final Sandpack `files` map from a generated app's raw files map,
  * exactly as components/chat/sandpack-preview.tsx does: overlay onto builtins,
  * normalize /src and /app paths, assemble /App.tsx as the entry point, then run
@@ -414,21 +455,6 @@ export function buildSandpackFiles(files: Record<string, string>, shim?: Sandpac
   // file (shadcn/AIKit/template get spread into sandpackFiles first),
   // producing nonsense entry content and a raw babel parse error instead
   // of a clear message a founder could actually understand.
-  const NO_ENTRYPOINT_FALLBACK = [
-    "import React from 'react'",
-    'export default function App() {',
-    '  return (',
-    "    <div style={{ display: 'flex', minHeight: '100vh', alignItems: 'center', justifyContent: 'center', padding: '2rem', textAlign: 'center', fontFamily: 'system-ui, sans-serif' }}>",
-    '      <div>',
-    "        <h1 style={{ fontSize: '1.25rem', fontWeight: 600, marginBottom: '0.5rem' }}>This page hasn't been generated yet</h1>",
-    "        <p style={{ color: '#666' }}>No landing page content was produced for this company. Try regenerating, or check back shortly.</p>",
-    '      </div>',
-    '    </div>',
-    '  )',
-    '}',
-    '',
-  ].join('\n')
-
   let mainCode = mainFile ? sandpackFiles[mainFile] : NO_ENTRYPOINT_FALLBACK
 
   mainCode = mainCode.replace(/from\s+['"]\.\/src\//g, "from './")
@@ -1415,7 +1441,7 @@ function defaultExportIsSuitableSingleTarget(defaultRhs: string | null, exported
  * regex-based pass below to touch first risks that pass itself producing
  * nonsense from content it was never designed to see.
  */
-function stubTruncatedFiles(sandpackFiles: Record<string, string>, builtinPaths: Set<string>): void {
+export function stubTruncatedFiles(sandpackFiles: Record<string, string>, builtinPaths: Set<string>): void {
   const candidates: Record<string, string> = {}
   for (const [path, code] of Object.entries(sandpackFiles)) {
     if (builtinPaths.has(path)) continue
@@ -1502,7 +1528,7 @@ function stubTruncatedFiles(sandpackFiles: Record<string, string>, builtinPaths:
  * injection, de-dupe) has already run — a real file at that path always
  * wins, this never overwrites one.
  */
-function stubMissingLocalComponents(sandpackFiles: Record<string, string>): void {
+export function stubMissingLocalComponents(sandpackFiles: Record<string, string>): void {
   const builtinPaths = new Set(Object.keys(getBuiltinFiles()))
   // Captures the import clause too (not just the path) — #1122's original
   // version only tracked WHICH paths were missing, not WHAT each importer

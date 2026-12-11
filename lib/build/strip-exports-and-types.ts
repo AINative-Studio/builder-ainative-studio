@@ -31,6 +31,8 @@
  * export-stripping logic.
  */
 
+import { findMatchingBrace } from './bracket-scanner'
+
 /** Index of the closing `quote` ending the string starting at `openIdx` (honoring `\`-escapes), or -1 if unterminated. */
 function findStringEnd(code: string, openIdx: number, quote: string): number {
   let i = openIdx + 1
@@ -111,7 +113,7 @@ function findBacktickEnd(code: string, openIdx: number): number {
  * comment becomes a space (newlines left as real newlines), so the regexes
  * below can be safely applied while still reporting correct match offsets.
  */
-function maskStringsCommentsAndTemplates(code: string): string {
+export function maskStringsCommentsAndTemplates(code: string): string {
   let out = ''
   let i = 0
   while (i < code.length) {
@@ -219,9 +221,102 @@ function safeReplace(code: string, regex: RegExp, replacement: string): string {
  * type name is a worse failure mode than leaving one known-basic member
  * of a mixed union in place.
  */
+/**
+ * Strip `: React.FC<{ ... }>` where the generic argument is an inline
+ * object type literal, using real brace-matching instead of the naive
+ * lazy `<.*?>` regex below.
+ *
+ * Real bug confirmed live (roofing-CRM company, 2026-11-29): a prop type
+ * with a function-typed member — `React.FC<{ deal: any; stages: string[];
+ * onMove: (deal: any, stage: string) => void }>` — has a `>` INSIDE the
+ * generic (the arrow's `=>`) before its real closing `>`. The lazy
+ * `<.*?>` regex below has no way to tell those apart and stops at the
+ * first `>` it finds — the arrow's — leaving ` void }>` behind verbatim:
+ * `const DealCard void }> = (...) => {`, a hard SyntaxError that blanks
+ * the whole preview. Brace-matching the object literal itself (the `{`
+ * right after `<`) is immune to this: `=>`'s `>` isn't a brace character
+ * and never affects the depth count, so this always lands on the type
+ * literal's true close, and the generic's own `>` is simply whatever
+ * follows it. Only handles the inline-object-literal shape (`React.FC<{
+ * ... }>`); a named-type generic (`React.FC<Props>`) has no `=>` ambiguity
+ * and is left to the plain regex below.
+ */
+function stripReactFCObjectGenerics(code: string): string {
+  const masked = maskStringsCommentsAndTemplates(code)
+  const headRe = /:\s*React\.FC\s*<\s*\{/g
+  let out = ''
+  let lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = headRe.exec(code))) {
+    if (masked.slice(m.index, m.index + m[0].length) !== m[0]) continue
+    const braceOpenIdx = m.index + m[0].length - 1
+    const braceCloseIdx = findMatchingBrace(code, braceOpenIdx)
+    if (braceCloseIdx === -1) continue
+    const afterBrace = code.slice(braceCloseIdx + 1)
+    const gtMatch = afterBrace.match(/^\s*>/)
+    if (!gtMatch) continue
+    out += code.slice(lastIndex, m.index)
+    lastIndex = braceCloseIdx + 1 + gtMatch[0].length
+    headRe.lastIndex = lastIndex
+  }
+  out += code.slice(lastIndex)
+  return out
+}
+
+/**
+ * Strip an inline object-type annotation on a destructured function
+ * parameter — `({ a, b, ... }: { a: string; b: () => void })` → `({ a, b,
+ * ... })` — as a single brace-matched unit, rather than letting the bare
+ * `:\s*string`/`:\s*any`/etc. regexes below chew through its individual
+ * members.
+ *
+ * Real bug confirmed live ("A Subscription Box Service For Artisanal
+ * Coffee Beans", 2026-11-29): AIKitHeader's signature was
+ * `function AIKitHeader({ title, subtitle, onMenuToggle, ...rest }: {
+ * title: string; subtitle?: string; onMenuToggle?: () => void; [key:
+ * string]: any })`. The member-by-member regexes below strip `: string`,
+ * `: any`, etc. WITHOUT knowing they're sitting inside a type literal's
+ * property list — stripping `: string` off `title: string` leaves a bare
+ * `title` (fine, that's the intent for a simple variable annotation), but
+ * applied inside this object type it instead mangles the property list
+ * into invalid syntax (`{ title subtitle? onMenuToggle?: () => void [key]
+ * }`, missing separators and a gutted index signature) that Babel can't
+ * parse — the exact "Unexpected token ... const AIKitHeader = ;" crash
+ * that blanked the whole preview (errorRecovery gives up on the malformed
+ * object type and drops the declaration's value entirely).
+ *
+ * Only the destructured-parameter shape is targeted: the trigger is a `}`
+ * (the destructuring pattern's own close) directly followed by `: {` (an
+ * object type literal opening) — a sequence that never occurs around an
+ * ordinary object literal (whose values are introduced by an identifier
+ * before `:`, not another `}`), so this can't mistake a real object value
+ * for a type annotation.
+ */
+function stripInlineParamObjectTypeAnnotations(code: string): string {
+  const masked = maskStringsCommentsAndTemplates(code)
+  const headRe = /\}\s*:\s*\{/g
+  let out = ''
+  let lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = headRe.exec(code))) {
+    if (masked.slice(m.index, m.index + m[0].length) !== m[0]) continue
+    const destructureCloseIdx = m.index
+    const typeOpenIdx = m.index + m[0].length - 1
+    const typeCloseIdx = findMatchingBrace(code, typeOpenIdx)
+    if (typeCloseIdx === -1) continue
+    out += code.slice(lastIndex, destructureCloseIdx + 1)
+    lastIndex = typeCloseIdx + 1
+    headRe.lastIndex = lastIndex
+  }
+  out += code.slice(lastIndex)
+  return out
+}
+
 const UNION_TAIL = '(?:\\s*\\|\\s*(?:any|string|number|boolean))*'
 export function stripExportsAndBasicTypes(code: string): string {
-  let out = safeReplace(code, /export\s+default\s+/g, '')
+  let out = stripReactFCObjectGenerics(code)
+  out = stripInlineParamObjectTypeAnnotations(out)
+  out = safeReplace(out, /export\s+default\s+/g, '')
   out = safeReplace(out, /export\s+/g, '')
   out = safeReplace(out, /:\s*React\.FC<.*?>/g, '')
   out = safeReplace(out, /:\s*React\.FC/g, '')
