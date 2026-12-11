@@ -92,6 +92,25 @@ export function isStaleInProgress(
 }
 
 /**
+ * #2291 — PURE — whether a task has already had at least one resolution
+ * attempt that deferred it back to `todo` (a Gitea-400 "Stuck" repo, a
+ * Bedrock/Anthropic failure, a timeout — see raceTaskResolution's defer
+ * paths below), as opposed to a task nothing has ever touched.
+ * updateTask() (task-store.ts) unconditionally stamps a fresh `updatedAt` on
+ * every write, including every defer-back-to-`todo` write, so a task that
+ * has been attempted at least once always has `updatedAt` strictly after
+ * `createdAt`; a genuinely untouched task has them equal (or close enough
+ * that any drift is sub-millisecond serialization noise, never the seconds
+ * a real attempt takes).
+ */
+export function hasBeenAttempted(task: Pick<BuildTask, 'createdAt' | 'updatedAt'>): boolean {
+  const created = Date.parse(task.createdAt || '')
+  const updated = Date.parse(task.updatedAt || '')
+  if (!Number.isFinite(created) || !Number.isFinite(updated)) return false
+  return updated > created
+}
+
+/**
  * v1 scope: resolve at most this many `todo` tasks per company per nightly
  * run, for a company whose plan tier could not be resolved (the most
  * conservative case — see maxTasksForTier). Each resolution is a real LLM
@@ -114,6 +133,27 @@ export function isStaleInProgress(
  * value" keep working unchanged.
  */
 export const MAX_TASKS_PER_COMPANY_PER_RUN = 1
+
+/**
+ * #2302 — before this cap existed, EVERY oversized `todo` task was split
+ * every run with no limit (see the `oversized` loop below), while real
+ * resolution throughput stayed capped at 1-10/run via maxTasksForTier. A
+ * company whose recurring nightly seed task happens to estimate oversized
+ * (common — confirmed live on castlo/wallkind/vesto/younova/aerosol/
+ * tidemark) fans out to up to ~84 new small `todo` tasks in a single run
+ * (splitTask()'s own MAX_SUBTASKS=4 × MAX_SPLIT_DEPTH=2 bound), while at
+ * most 1-10 of ANY kind get resolved that same run — net-positive backlog
+ * growth every single night, confirmed live at 1600+ unresolved tasks for
+ * one company (castlo, #2302). This bounds how many oversized parents get
+ * split per run, oldest-first, so decomposition can never outpace
+ * resolution by more than a small, fixed multiple — the rest wait, still
+ * `todo`, for a future run, exactly like any other un-reached due task.
+ * Deliberately a flat constant rather than tier-scaled: decomposition
+ * itself does no founder-facing work (#904's own invariant — it must never
+ * steal a paid tier's real throughput), so there is no product reason to
+ * let a higher tier decompose faster than it can also resolve.
+ */
+export const MAX_OVERSIZED_SPLITS_PER_RUN = 2
 
 /** Alias for MAX_TASKS_PER_COMPANY_PER_RUN under its #908 name — the free-tier
  *  ceiling, and what a plan-resolution failure must degrade to (never
@@ -320,7 +360,15 @@ export async function runTaskResolutions(
     // not) so they can never steal a paid tier's real nightly throughput
     // from its smaller, resolvable due tasks — matching #903's existing
     // invariant.
-    const oversized = todo.filter((t) => needsSplit(t.storyPoints))
+    //
+    // #2302 — capped to MAX_OVERSIZED_SPLITS_PER_RUN (oldest-first, same FIFO
+    // convention as the `due` resolution list below) so decomposition itself
+    // can no longer outpace resolution and grow the backlog without bound;
+    // see that constant's doc for the full root-cause writeup.
+    const oversized = todo
+      .filter((t) => needsSplit(t.storyPoints))
+      .sort((a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime())
+      .slice(0, MAX_OVERSIZED_SPLITS_PER_RUN)
     if (oversized.length > 0) {
       // #1928 — resolved once per run (not per task) so every split child
       // this run creates gets its own Gitea issue immediately, the same as
@@ -338,9 +386,24 @@ export async function runTaskResolutions(
       }
     }
 
+    // #2291 — pure createdAt FIFO means a single permanently-failing HEAD
+    // task (e.g. #2202's Gitea-400 class, or any other defer-forever
+    // failure) re-occupies every one of this company's limited per-run
+    // slots, night after night, forever — so every other `todo` task,
+    // however old, gets ZERO resolution attempts, confirmed live on 4
+    // companies whose per-company limit is 1 (the free/hobbyist default).
+    // Never-yet-attempted tasks (see hasBeenAttempted) are selected before
+    // already-attempted-and-deferred ones; FIFO by createdAt still applies
+    // within each bucket, so a stuck task still gets retried whenever
+    // capacity is left over after every fresh task has had a turn.
     const due = todo
       .filter((t) => !needsSplit(t.storyPoints))
-      .sort((a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime())
+      .sort((a, b) => {
+        const aAttempted = hasBeenAttempted(a)
+        const bAttempted = hasBeenAttempted(b)
+        if (aAttempted !== bAttempted) return aAttempted ? 1 : -1
+        return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
+      })
       .slice(0, limit)
 
     for (const task of due) {

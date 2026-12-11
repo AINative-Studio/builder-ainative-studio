@@ -155,4 +155,73 @@ describe('preview route — prefers the durable files map over a drifted generat
     const html = await res.text()
     expect(html).toContain('DegradesSafelyMarker')
   })
+
+  // #2250 — a replica whose per-process `content` cache (lib/preview-store.ts,
+  // NO TTL) is already warm with a broken blob used to NEVER re-check ZeroDB's
+  // durable `files` map, because that lookup only ran inside the `!content`
+  // branch. Confirmed live: driftly's `files` map is healthy right now while
+  // its cached preview still serves the original broken generatedCode.
+  it('refreshes the durable files map from ZeroDB even when content is already warm with a broken blob (#2250)', async () => {
+    const brokenContent = [
+      '// --- FILE: /src/App.tsx ---',
+      "const x = someUndefinedVariable + 1;",
+      'export default function App() {',
+      '  return <div>StaleBrokenContentMarker</div>',
+      '}',
+    ].join('\n')
+    // content cache is warm (e.g. this replica served/generated the broken
+    // build earlier) — the OLD code never looked past this.
+    h.getPreview.mockReturnValue(brokenContent)
+    // The per-process V2 store has expired (its 2-hour TTL) — this is the
+    // only path, pre-fix, that could ever supply a durable files map here.
+    h.getFilesV2.mockReturnValue(null)
+    // But ZeroDB's durable files map has since been fixed (a completeness
+    // backfill, a regenerate, …) and is healthy.
+    h.loadGeneration.mockResolvedValue({
+      prompt: 'test',
+      generatedCode: brokenContent,
+      files: {
+        '/src/App.tsx': [
+          "import Hero from './components/Hero'",
+          'export default function App() {',
+          '  return <Hero />',
+          '}',
+        ].join('\n'),
+        '/src/components/Hero.tsx': [
+          'export default function Hero() {',
+          '  return <div>RefreshedFromZeroDbMarker</div>',
+          '}',
+        ].join('\n'),
+      },
+    })
+
+    const req = new NextRequest('https://builder.ainative.studio/api/preview/some-chat-id')
+    const res = await GET(req, { params: Promise.resolve({ id: 'some-chat-id' }) })
+    const html = await res.text()
+
+    expect(html).toContain('RefreshedFromZeroDbMarker')
+    expect(html).not.toContain('StaleBrokenContentMarker')
+  })
+
+  it('does not call loadGeneration a second time when it already ran because content was also cold', async () => {
+    h.getPreview.mockReturnValue(null)
+    h.getFilesV2.mockReturnValue(null)
+    h.loadGeneration.mockResolvedValue({
+      prompt: 'test',
+      generatedCode: [
+        '// --- FILE: /src/App.tsx ---',
+        'export default function App() {',
+        '  return <div>SingleZerodbCallMarker</div>',
+        '}',
+      ].join('\n'),
+      files: null,
+    })
+
+    const req = new NextRequest('https://builder.ainative.studio/api/preview/some-chat-id')
+    const res = await GET(req, { params: Promise.resolve({ id: 'some-chat-id' }) })
+    const html = await res.text()
+
+    expect(html).toContain('SingleZerodbCallMarker')
+    expect(h.loadGeneration).toHaveBeenCalledTimes(1)
+  })
 })

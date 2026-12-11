@@ -332,6 +332,47 @@ export function countCompletedByKind(tasks: BuildTask[]): { shipped: number; dec
 }
 
 /**
+ * Among 'completed'-but-'decomposed' parent tasks (see `completionKind`
+ * above), find the ones whose children have made zero real progress N+ days
+ * after the split — #2238's suggested staleness check. #2238 found a real
+ * company (shiphive) whose parent task read `stage: 'completed'` the moment
+ * it was split, while both of its real children sat at `todo`, untouched,
+ * for 2+ days — nothing in the existing model distinguishes that from a
+ * healthy decomposition whose children are about to run. A parent only
+ * counts as stale once at least one child is tracked (an untracked/empty
+ * split is a different, already-visible bug, not this one) AND none of its
+ * children have themselves shipped (`completionKind(child) === 'shipped'`)
+ * AND the threshold has elapsed since the parent's own `updatedAt` (the
+ * moment `splitTask()` wrote `completed`, since a decomposed parent is never
+ * touched again). Pure — derives entirely from the task list's own stage/
+ * parentTaskId/timestamps, no new stored field to drift out of sync.
+ */
+export function staleDecomposedParents(
+  tasks: BuildTask[],
+  staleDays = 2,
+  now: Date = new Date(),
+): BuildTask[] {
+  const list = Array.isArray(tasks) ? tasks : []
+  const thresholdMs = Math.max(0, staleDays) * 24 * 60 * 60 * 1000
+  const nowMs = now.getTime()
+  const childrenByParent = new Map<string, BuildTask[]>()
+  for (const t of list) {
+    if (!t?.parentTaskId) continue
+    const siblings = childrenByParent.get(t.parentTaskId) || []
+    siblings.push(t)
+    childrenByParent.set(t.parentTaskId, siblings)
+  }
+  return list.filter((parent) => {
+    if (completionKind(parent) !== 'decomposed') return false
+    const decomposedAtMs = Date.parse(parent.updatedAt || parent.createdAt || '')
+    if (!Number.isFinite(decomposedAtMs) || nowMs - decomposedAtMs < thresholdMs) return false
+    const children = childrenByParent.get(parent.id) || []
+    if (children.length === 0) return false
+    return !children.some((c) => completionKind(c) === 'shipped')
+  })
+}
+
+/**
  * Coerce a raw ZeroDB row (or a partial input) into a valid BuildTask, filling
  * defaults and normalizing the stage/source. Returns null when the row has no
  * usable title (so garbage rows are dropped). Pure.
@@ -685,6 +726,19 @@ export async function listTasks(
  * confirmed in that fallback path.
  *
  * Returns [] on empty / failure — an honest empty state, never fabricated.
+ *
+ * #2240 follow-up: `zerodbRequest()` returns `null` (it does not throw) once
+ * a non-ok HTTP response (e.g. a transient 500/429) exhausts its retry
+ * budget. That `null` used to fall straight through to "zero rows" here —
+ * identical to a genuinely empty result — which skipped the fallback scan
+ * below entirely, even though the fallback exists for exactly this case.
+ * `hasOpenTaskForReason()`'s idempotency check in completeness-backfill.ts/
+ * obedience-backfill.ts calls this function immediately before filing a
+ * backlog task, so a transient query failure read as "no existing task" is
+ * a real, confirmed mechanism for the duplicate "Fix generation completeness
+ * gap" tasks #2240 found on company "luminary" — not the only possible one,
+ * but a provable one. Now treated the same as a thrown network error: falls
+ * through to the single-page scan instead of silently reporting zero.
  */
 export async function listTasksForCompany(companySlug: string): Promise<BuildTask[]> {
   const slug = String(companySlug || '').trim().toLowerCase()
@@ -696,6 +750,9 @@ export async function listTasksForCompany(companySlug: string): Promise<BuildTas
       { filters: { scope_key: { $regex: `::${slug}$` } }, limit: MAX_LOAD_TASKS },
       { retries: 1 },
     )
+    if (result === null) {
+      throw new Error('[task-store] listTasksForCompany /query returned null (request failed)')
+    }
     const rows: any[] = Array.isArray(result) ? result : result?.data || result?.rows || []
     const tasks = rows
       .filter((r) => scopeKeyBelongsToCompany(String(r?.row_data?.scope_key || ''), slug))

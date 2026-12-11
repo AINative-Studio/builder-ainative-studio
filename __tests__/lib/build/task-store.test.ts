@@ -9,6 +9,7 @@ import {
   countByStage,
   completionKind,
   countCompletedByKind,
+  staleDecomposedParents,
   coerceTask,
   sortTasks,
   recurringTaskFromLoop,
@@ -197,6 +198,77 @@ describe('countCompletedByKind (#2115)', () => {
       mkTask({ id: 'd', stage: 'todo' }),
     ]
     expect(countCompletedByKind(tasks)).toEqual({ shipped: 1, decomposed: 2 })
+  })
+})
+
+describe('staleDecomposedParents (#2238)', () => {
+  const NOW = new Date('2026-01-10T00:00:00Z')
+
+  it('returns [] for an empty list or a list with no decomposed parents', () => {
+    expect(staleDecomposedParents([], 2, NOW)).toEqual([])
+    expect(staleDecomposedParents([mkTask({ stage: 'todo' })], 2, NOW)).toEqual([])
+  })
+
+  it('ignores a decomposed parent whose decomposition is too recent', () => {
+    const parent = mkTask({
+      id: 'p1',
+      stage: 'completed',
+      output: 'Split into 2 smaller sub-task(s): c1, c2.',
+      createdAt: '2026-01-09T12:00:00Z', // < 2 days before NOW
+    })
+    const child = { ...mkTask({ id: 'c1', stage: 'todo' }), parentTaskId: 'p1' }
+    expect(staleDecomposedParents([parent, child], 2, NOW)).toEqual([])
+  })
+
+  it('ignores a decomposed parent with no tracked children at all', () => {
+    const parent = mkTask({
+      id: 'p1',
+      stage: 'completed',
+      output: 'Split into 2 smaller sub-task(s): c1, c2.',
+      createdAt: '2026-01-01T00:00:00Z',
+    })
+    expect(staleDecomposedParents([parent], 2, NOW)).toEqual([])
+  })
+
+  it('ignores a decomposed parent whose children made real progress (one shipped)', () => {
+    const parent = mkTask({
+      id: 'p1',
+      stage: 'completed',
+      output: 'Split into 2 smaller sub-task(s): c1, c2.',
+      createdAt: '2026-01-01T00:00:00Z',
+    })
+    const shippedChild = {
+      ...mkTask({ id: 'c1', stage: 'completed', output: 'Shipped the real fix.' }),
+      parentTaskId: 'p1',
+    }
+    const stuckChild = { ...mkTask({ id: 'c2', stage: 'todo' }), parentTaskId: 'p1' }
+    expect(staleDecomposedParents([parent, shippedChild, stuckChild], 2, NOW)).toEqual([])
+  })
+
+  it('flags a decomposed parent whose children are still stuck N+ days later (the shiphive shape)', () => {
+    const parent = mkTask({
+      id: 'p1',
+      stage: 'completed',
+      output: 'Split into 2 smaller sub-task(s): c1, c2.',
+      createdAt: '2026-01-01T00:00:00Z',
+    })
+    const stuckChild1 = { ...mkTask({ id: 'c1', stage: 'todo' }), parentTaskId: 'p1' }
+    const stuckChild2 = { ...mkTask({ id: 'c2', stage: 'failed' }), parentTaskId: 'p1' }
+    const unrelated = mkTask({ id: 'other', stage: 'todo' })
+    const result = staleDecomposedParents([parent, stuckChild1, stuckChild2, unrelated], 2, NOW)
+    expect(result.map((t) => t.id)).toEqual(['p1'])
+  })
+
+  it('respects a custom staleDays threshold', () => {
+    const parent = mkTask({
+      id: 'p1',
+      stage: 'completed',
+      output: 'Split into 1 smaller sub-task(s): c1.',
+      createdAt: '2026-01-08T00:00:00Z', // 2 days before NOW
+    })
+    const stuckChild = { ...mkTask({ id: 'c1', stage: 'todo' }), parentTaskId: 'p1' }
+    expect(staleDecomposedParents([parent, stuckChild], 5, NOW)).toEqual([])
+    expect(staleDecomposedParents([parent, stuckChild], 1, NOW).map((t) => t.id)).toEqual(['p1'])
   })
 })
 
@@ -982,8 +1054,40 @@ describe('listTasksForCompany (#1086)', () => {
     expect(await listTasksForCompany('acme')).toEqual([])
   })
 
-  it('returns [] when the response is not ok', async () => {
-    mockFetch(() => ({ ok: false, status: 500 }))
+  it('returns [] when the response is not ok on both the query and the fallback scan', async () => {
+    const fn = mockFetch(() => ({ ok: false, status: 500 }))
     expect(await listTasksForCompany('acme')).toEqual([])
+    // #2240 follow-up: a persistent non-ok status must now fall through to
+    // the fallback scan too (2 query attempts + 2 fallback attempts),
+    // instead of silently reporting "zero tasks" after the query alone.
+    expect(fn).toHaveBeenCalledTimes(4)
+  })
+
+  it('falls back to the single-page scan when the /query call returns a non-ok status without throwing (#2240)', async () => {
+    // zerodbRequest exhausts its retry budget on a non-ok status and
+    // returns null rather than throwing — previously that null was read as
+    // "zero rows" here, so an idempotency check (hasOpenTaskForReason() in
+    // completeness-backfill.ts/obedience-backfill.ts) saw a false "no
+    // existing task" on a transient query failure and could file a real
+    // duplicate backlog task. Confirming the fallback now actually runs,
+    // and finds this company's real existing task.
+    let call = 0
+    const fn = vi.fn(async (url: string) => {
+      call++
+      if (call <= 2) return { ok: false, status: 500, json: async () => ({}), text: async () => '' }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: [{ row_data: { id: 'a', title: 'already tracked', scope_key: 'founder@x.com::acme' } }],
+        }),
+        text: async () => '',
+      }
+    })
+    vi.stubGlobal('fetch', fn)
+    const tasks = await listTasksForCompany('acme')
+    expect(tasks.map((t) => t.id)).toEqual(['a'])
+    // 2 failed /query attempts (initial + 1 retry) + 1 fallback GET that succeeds.
+    expect(fn).toHaveBeenCalledTimes(3)
   })
 })

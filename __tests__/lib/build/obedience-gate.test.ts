@@ -95,6 +95,52 @@ function App(){
 }`
     expect(hasPersistenceGap(code, 'a todo list app')).toBe(false)
   })
+
+  // Same bug class as #2439 (hasFakeLeadCaptureGap): a multi-file generation
+  // is concatenated for this check as `// FILE: <path>\n<content>` blocks
+  // (codeForObedienceCheck() in obedience-backfill.ts). The old
+  // hasPersistenceGap short-circuited on a bundle-wide usesDataLayer(code),
+  // so an unrelated sibling file's mandated visitor-tracking beacon
+  // (`/api/db/visitors` in App.tsx) alone satisfied it, even when the
+  // record-managing add/list surface itself, in a different file, never
+  // called `/api/db/` at all.
+  const MULTI_FILE_HARDCODED_CRM_WITH_SIBLING_BEACON = `// FILE: /src/App.tsx
+function App(){
+  useEffect(() => { fetch('/api/db/visitors', { method: 'POST' }).catch(()=>{}) }, [])
+  return (<Contacts />)
+}
+
+// FILE: /src/components/Contacts.tsx
+function Contacts(){
+  const [contacts, setContacts] = useState([{ id: 1, name: 'Ada' }])
+  const addContact = (name) => setContacts(prev => [...prev, { id: Date.now(), name }])
+  return (<div><button onClick={() => addContact('New')}>Add Contact</button>{contacts.map(c => <div key={c.id}>{c.name}</div>)}</div>)
+}`
+
+  const MULTI_FILE_REAL_CRM_WITH_SIBLING_BEACON = `// FILE: /src/App.tsx
+function App(){
+  useEffect(() => { fetch('/api/db/visitors', { method: 'POST' }).catch(()=>{}) }, [])
+  return (<Contacts />)
+}
+
+// FILE: /src/components/Contacts.tsx
+function Contacts(){
+  const [contacts, setContacts] = useState([])
+  const addContact = async (name) => {
+    const saved = await fetch('/api/db/contacts', { method: 'POST', body: JSON.stringify({ name }) }).then(r=>r.json())
+    setContacts(prev => [...prev, saved])
+  }
+  return (<div><button onClick={() => addContact('New')}>Add Contact</button>{contacts.map(c => <div key={c.id}>{c.name}</div>)}</div>)
+}`
+
+  it('THE BUG: flags a hardcoded CRM add/list surface in one file even though a SIBLING file has an unrelated /api/db/ call (visitor tracking)', () => {
+    expect(usesDataLayer(MULTI_FILE_HARDCODED_CRM_WITH_SIBLING_BEACON)).toBe(true) // confirms the bundle-wide check alone would wrongly call this "fine"
+    expect(hasPersistenceGap(MULTI_FILE_HARDCODED_CRM_WITH_SIBLING_BEACON, 'a CRM for contacts')).toBe(true)
+  })
+
+  it('does NOT flag a multi-file bundle where the add/list surface\'s OWN file genuinely persists via /api/db', () => {
+    expect(hasPersistenceGap(MULTI_FILE_REAL_CRM_WITH_SIBLING_BEACON, 'a CRM for contacts')).toBe(false)
+  })
 })
 
 describe('obedience-gate: AIKit (#297)', () => {
@@ -466,6 +512,56 @@ function App(){
     expect(hasFakeLeadCaptureGap(code)).toBe(false)
   })
 
+  // Real, live false-NEGATIVE found 2026-12-08 (ridgeline/shingle/aimigo
+  // fresh showcase sample): a multi-file generation is concatenated for this
+  // check as `// FILE: <path>\n<content>` blocks (codeForObedienceCheck() in
+  // obedience-backfill.ts). The old `persistsLeadCapture` was a bundle-wide
+  // `usesDataLayer(code)` check, so a company's unrelated, mandated
+  // visitor-tracking beacon (`/api/db/visitors` in App.tsx) alone satisfied
+  // it — even when the waitlist form itself, in a different file
+  // (Hero.tsx), never called `/api/db/` at all. A real visitor "joining the
+  // waitlist" had their email silently discarded while this gate reported
+  // the company clean.
+  const MULTI_FILE_FAKE_WAITLIST_WITH_SIBLING_DB_CALL = `// FILE: /src/App.tsx
+function App(){
+  useEffect(() => { fetch('/api/db/visitors', { method: 'POST' }).catch(()=>{}) }, [])
+  return (<><Hero /></>)
+}
+
+// FILE: /src/components/Hero.tsx
+function Hero(){
+  const [email, setEmail] = useState('')
+  const [submitted, setSubmitted] = useState(false)
+  const handleSubmit = () => {
+    if (email.trim() && email.includes('@')) { setSubmitted(true); setEmail('') }
+  }
+  return (<input type="email" value={email} onChange={e=>setEmail(e.target.value)} onSubmit={handleSubmit} />)
+}`
+
+  it('THE BUG (ridgeline/shingle/aimigo, 2026-12-08): flags a non-persisting waitlist form even when a SIBLING file has an unrelated /api/db/ call (visitor tracking)', () => {
+    expect(hasFakeLeadCaptureGap(MULTI_FILE_FAKE_WAITLIST_WITH_SIBLING_DB_CALL)).toBe(true)
+  })
+
+  const MULTI_FILE_REAL_WAITLIST_WITH_SIBLING_DB_CALL = `// FILE: /src/App.tsx
+function App(){
+  useEffect(() => { fetch('/api/db/visitors', { method: 'POST' }).catch(()=>{}) }, [])
+  return (<><Hero /></>)
+}
+
+// FILE: /src/components/Hero.tsx
+function Hero(){
+  const [email, setEmail] = useState('')
+  const handleSubmit = async () => {
+    await fetch('/api/db/waitlist', { method: 'POST', body: JSON.stringify({ email }) }).catch(()=>{})
+    setEmail('')
+  }
+  return (<input type="email" value={email} onChange={e=>setEmail(e.target.value)} onSubmit={handleSubmit} />)
+}`
+
+  it('does NOT flag a multi-file bundle where the form\'s OWN file genuinely persists via /api/db', () => {
+    expect(hasFakeLeadCaptureGap(MULTI_FILE_REAL_WAITLIST_WITH_SIBLING_DB_CALL)).toBe(false)
+  })
+
   it('checkObedience surfaces fakeLeadCaptureGap and a reason string', () => {
     const r = checkObedience(FAKE_ALERT, 'a B2B SaaS landing page')
     expect(r.fakeLeadCaptureGap).toBe(true)
@@ -775,6 +871,31 @@ function App(){
 
   it('THE BUG: flags a "Get Early Access" nav button with no handler at all (the real agentive repro)', () => {
     expect(hasFakeButtonGap(NO_OP_NAV_CTA)).toBe(true)
+  })
+
+  // #2300 (real, live on "coppice"): a custom <Button> wrapper component
+  // with a "Get Early Access" CTA that has NO onClick prop at all — only a
+  // data-agent-action marker, which used to be enough to satisfy
+  // hasNoOpCtaButton's hasHandler check even though nothing in the app
+  // actually wires it to a click. The wrapper itself (`ui/Button.tsx`) just
+  // spreads `...props` onto a plain `<button>`, so with no onClick passed
+  // in, clicking it genuinely does nothing.
+  const NO_OP_CUSTOM_BUTTON_WITH_AGENT_ACTION_ONLY = `
+function HeroSection(){
+  return (<Button className="bg-[#E85A2A] text-white" data-agent-action="get-early-access">Get Early Access</Button>)
+}`
+
+  it('THE BUG (#2300, coppice): flags a CTA whose only attribute is data-agent-action, with no real onClick/href', () => {
+    expect(hasFakeButtonGap(NO_OP_CUSTOM_BUTTON_WITH_AGENT_ACTION_ONLY)).toBe(true)
+  })
+
+  it('does NOT flag a CTA that has a real onClick in addition to its data-agent-action metadata', () => {
+    const code = `
+function App(){
+  const handleEarlyAccess = () => document.getElementById('waitlist')?.scrollIntoView()
+  return (<button onClick={handleEarlyAccess} data-agent-action="get-early-access">Get Early Access</button>)
+}`
+    expect(hasFakeButtonGap(code)).toBe(false)
   })
 
   // #1783 (real, click-tested live on "shoplo-product"): a fully-wired cart
@@ -1277,6 +1398,57 @@ function App(){
   return <div>hello</div>
 }`
     expect(hasHardcodedToggleGap(code)).toBe(false)
+  })
+
+  // Same bug class as #2439 (hasFakeLeadCaptureGap) and #1598
+  // (hasUnpersistedComposerGap): a multi-file generation is concatenated for
+  // this check as `// FILE: <path>\n<content>` blocks. The old
+  // hasHardcodedToggleGap short-circuited on a bundle-wide usesDataLayer(code),
+  // so an unrelated sibling file's mandated visitor-tracking beacon
+  // (`/api/db/visitors` in App.tsx) alone satisfied it, even when the
+  // favorite/toggle itself, in a different file, never called `/api/db/` at
+  // all.
+  const MULTI_FILE_GALLERY_WITH_SIBLING_BEACON = `// FILE: /src/App.tsx
+function App(){
+  useEffect(() => { fetch('/api/db/visitors', { method: 'POST' }).catch(()=>{}) }, [])
+  return (<Gallery />)
+}
+
+// FILE: /src/components/Gallery.tsx
+function Gallery(){
+  const [artPieces, setArtPieces] = useState([
+    { id: 1, title: 'Ocean Waves', favorited: false },
+  ])
+  const toggleFavorite = (id) => {
+    setArtPieces(prev => prev.map(piece => piece.id === id ? { ...piece, favorited: !piece.favorited } : piece))
+  }
+  return (<div>{artPieces.map(p => <button key={p.id} onClick={()=>toggleFavorite(p.id)}>{p.favorited ? '♥' : '♡'}</button>)}</div>)
+}`
+
+  const MULTI_FILE_PERSISTED_GALLERY_WITH_SIBLING_BEACON = `// FILE: /src/App.tsx
+function App(){
+  useEffect(() => { fetch('/api/db/visitors', { method: 'POST' }).catch(()=>{}) }, [])
+  return (<Gallery />)
+}
+
+// FILE: /src/components/Gallery.tsx
+function Gallery(){
+  const [artPieces, setArtPieces] = useState([])
+  useEffect(() => { fetch('/api/db/art').then(r=>r.json()).then(d=>setArtPieces(d.data||[])) }, [])
+  const toggleFavorite = (id, current) => {
+    fetch(\`/api/db/art?id=\${id}\`, { method: 'PUT', body: JSON.stringify({ favorited: !current }) }).catch(()=>{})
+    setArtPieces(prev => prev.map(piece => piece.id === id ? { ...piece, favorited: !piece.favorited } : piece))
+  }
+  return (<div>{artPieces.map(p => <button key={p.id} onClick={()=>toggleFavorite(p.id, p.favorited)}>{p.favorited ? '♥' : '♡'}</button>)}</div>)
+}`
+
+  it('THE BUG: flags a favorite toggle on a hardcoded array in one file even though a SIBLING file has an unrelated /api/db/ call (visitor tracking)', () => {
+    expect(usesDataLayer(MULTI_FILE_GALLERY_WITH_SIBLING_BEACON)).toBe(true) // confirms the bundle-wide check alone would wrongly call this "fine"
+    expect(hasHardcodedToggleGap(MULTI_FILE_GALLERY_WITH_SIBLING_BEACON)).toBe(true)
+  })
+
+  it('does NOT flag a multi-file bundle where the toggle\'s OWN file genuinely persists via /api/db', () => {
+    expect(hasHardcodedToggleGap(MULTI_FILE_PERSISTED_GALLERY_WITH_SIBLING_BEACON)).toBe(false)
   })
 
   it('checkObedience surfaces hardcodedToggleGap and a reason string', () => {

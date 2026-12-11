@@ -10,6 +10,7 @@
  */
 
 import type { GiteaCommit } from '@/lib/git/gitea-client'
+import { renderEmailShell, htmlToText } from '@/lib/build/email-shell'
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || 'https://builder.ainative.studio'
 
@@ -66,38 +67,35 @@ function textToHtml(body: string): string {
  * When no real report is available for today, sends an honest "no updates to
  * report" email rather than inventing status.
  */
+/**
+ * core#11174: now wrapped in the shared Builder email shell (real header/
+ * logo, sans-serif body, bounded 600px width + mobile breakpoint, branded
+ * footer with the legal entity + postal address). Previously this had NO
+ * font-family at all (bare `<p>` tags — browser-default serif) and no
+ * surrounding chrome whatsoever. The real text/plain alternative is now
+ * derived from the rendered HTML rather than hand-maintained in parallel,
+ * so the two can't drift.
+ */
 export function buildAgileDigest(input: AgileDigestInput): AgileDigest {
   const company = input.companyName || 'your company'
   const subject = `${company} — this morning's standup from Cody`
   const url = input.companyId ? dashboardUrl(input.companyId) : null
-  const linkText = url ? `\n\nJump back in: ${url}` : ''
   const linkHtml = url ? `<p><a href="${url}">Jump back in →</a></p>` : ''
 
   if (!input.dailyReportContent) {
-    const text =
-      `Good morning,\n\n` +
-      `Cody has no updates to report for ${company} this run — the nightly loop ` +
-      `hasn't produced a report yet, or there was nothing new overnight.` +
-      `${linkText}\n\n— Cody`
-    return {
-      subject,
-      text,
-      html: `<p>Good morning,</p><p>Cody has no updates to report for <strong>${escapeHtml(company)}</strong> this run — the nightly loop hasn't produced a report yet, or there was nothing new overnight.</p>${linkHtml}<p>— Cody</p>`,
-    }
+    const bodyHtml = `<p>Good morning,</p><p>Cody has no updates to report for <strong>${escapeHtml(company)}</strong> this run — the nightly loop hasn't produced a report yet, or there was nothing new overnight.</p>${linkHtml}<p>— Cody</p>`
+    const html = renderEmailShell({ title: subject, bodyHtml })
+    return { subject, text: htmlToText(html), html }
   }
 
-  const text =
-    `Good morning,\n\n` +
-    `Here's Cody's standup for ${company}:\n\n` +
-    `${input.dailyReportContent}` +
-    `${linkText}\n\n— Cody`
-  const html =
+  const bodyHtml =
     `<p>Good morning,</p><p>Here's Cody's standup for <strong>${escapeHtml(company)}</strong>:</p>` +
     textToHtml(input.dailyReportContent) +
     linkHtml +
     `<p>— Cody</p>`
+  const html = renderEmailShell({ title: subject, bodyHtml })
 
-  return { subject, text, html }
+  return { subject, text: htmlToText(html), html }
 }
 
 export interface PairProgrammingDigestInput {
@@ -129,40 +127,24 @@ function commitSubject(message: string): string {
  * commits since the last digest, sends an honest "no new activity" email
  * rather than inventing progress.
  */
+/**
+ * core#11174: now wrapped in the shared Builder email shell (real header/
+ * logo, sans-serif body, bounded 600px width + mobile breakpoint, branded
+ * footer with the legal entity + postal address), same as buildAgileDigest
+ * above. The text/plain part is derived from the rendered HTML.
+ */
 export function buildPairProgrammingDigest(input: PairProgrammingDigestInput): PairProgrammingDigest {
   const company = input.companyName || 'your company'
   const subject = `${company} — ${input.commits.length} new commit${input.commits.length === 1 ? '' : 's'} from Cody`
   const url = input.companyId ? dashboardUrl(input.companyId) : null
-  const linkText = url ? `\n\nJump back in: ${url}` : ''
   const linkHtml = url ? `<p><a href="${url}">Jump back in →</a></p>` : ''
 
   if (input.commits.length === 0) {
-    const text =
-      `Hi,\n\n` +
-      `No new commits on ${company}'s repo since ${input.sinceIso} — Cody hasn't pushed any ` +
-      `changes in this window.` +
-      `${linkText}\n\n— Cody`
-    return {
-      subject: `${company} — no new activity`,
-      text,
-      html: `<p>Hi,</p><p>No new commits on <strong>${escapeHtml(company)}</strong>'s repo since ${escapeHtml(input.sinceIso)} — Cody hasn't pushed any changes in this window.</p>${linkHtml}<p>— Cody</p>`,
-    }
+    const noActivitySubject = `${company} — no new activity`
+    const bodyHtml = `<p>Hi,</p><p>No new commits on <strong>${escapeHtml(company)}</strong>'s repo since ${escapeHtml(input.sinceIso)} — Cody hasn't pushed any changes in this window.</p>${linkHtml}<p>— Cody</p>`
+    const html = renderEmailShell({ title: noActivitySubject, bodyHtml })
+    return { subject: noActivitySubject, text: htmlToText(html), html }
   }
-
-  const lines = input.commits.map((c) => {
-    const subj = commitSubject(c.commit?.message || '')
-    const author = c.commit?.author?.name || c.commit?.committer?.name || 'Cody'
-    const sha = (c.sha || '').slice(0, 7)
-    return `- ${subj} (${sha} by ${author})`
-  })
-
-  const text =
-    `Hi,\n\n` +
-    `Here's what Cody shipped on ${company} since ${input.sinceIso}:\n\n` +
-    `${lines.join('\n')}\n\n` +
-    (input.repoUrl ? `Full history: ${input.repoUrl}\n\n` : '') +
-    (url ? `Jump back in: ${url}\n\n` : '') +
-    `— Cody`
 
   const htmlLines = input.commits
     .map((c) => {
@@ -175,12 +157,13 @@ export function buildPairProgrammingDigest(input: PairProgrammingDigestInput): P
     })
     .join('\n')
 
-  const html =
+  const bodyHtml =
     `<p>Hi,</p><p>Here's what Cody shipped on <strong>${escapeHtml(company)}</strong> since ${escapeHtml(input.sinceIso)}:</p>` +
     `<ul>${htmlLines}</ul>` +
     (input.repoUrl ? `<p>Full history: <a href="${input.repoUrl}">${escapeHtml(input.repoUrl)}</a></p>` : '') +
     linkHtml +
     `<p>— Cody</p>`
+  const html = renderEmailShell({ title: subject, bodyHtml })
 
-  return { subject, text, html }
+  return { subject, text: htmlToText(html), html }
 }

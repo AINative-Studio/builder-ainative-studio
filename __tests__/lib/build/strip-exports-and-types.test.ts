@@ -137,4 +137,92 @@ describe('stripExportsAndBasicTypes', () => {
     // documented, safe fallback.
     expect(out).toBe(code)
   })
+
+  /**
+   * Real bug confirmed live (a generated "B2B Sales CRM for Roofing
+   * Contractors" company, 2026-11-29): a `React.FC<{...}>` prop type whose
+   * object literal contains a function-typed member — `onMove: (deal: any,
+   * stage: string) => void` — has a `>` INSIDE the generic (the arrow's
+   * `=>`) before the generic's real closing `>`. The old lazy `<.*?>`
+   * regex stopped at that first `>`, leaving ` void }>` dangling:
+   * `const DealCard void }> = (...) => {` — a hard SyntaxError that
+   * blanked the whole live /build/{slug} preview.
+   */
+  it('strips a React.FC<{...}> generic whose object type contains a function member with "=>" (does not stop at the arrow\'s ">")', () => {
+    const code =
+      'const DealCard: React.FC<{ deal: any; stages: string[]; onMove: (deal: any, stage: string) => void }> = ({ deal, stages, onMove }) => {\n  return null;\n};'
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe('const DealCard = ({ deal, stages, onMove }) => {\n  return null;\n};')
+  })
+
+  it('still strips a simple React.FC<Props> named-type generic (no inline object, no "=>" ambiguity)', () => {
+    const code = 'const Header: React.FC<Props> = ({ title }) => <h1>{title}</h1>;'
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe('const Header = ({ title }) => <h1>{title}</h1>;')
+  })
+
+  /**
+   * Overnight render/dashboard-integrity loop, 2026-12-02: the old lazy
+   * `<.*?>` regex this PR's stripReactFCObjectGenerics() replaces couldn't
+   * match at all across a newline (`.` never matches `\n` without the `s`
+   * flag), so a multi-line prop-object generic — a common formatting style
+   * for a component with 2+ props — was left completely unstripped,
+   * producing `const Foo<{ ... }> = (...)`, a hard SyntaxError in the
+   * non-module `<script>` tag (`<{` reads as a comparison, not a generic).
+   * stripReactFCObjectGenerics()'s brace-matching is character-based, not
+   * line-based, so it should already handle this; asserting it explicitly
+   * here guards against a future regression back to a single-line-only
+   * regex.
+   */
+  it('strips a React.FC<{...}> generic whose object type spans multiple lines', () => {
+    const code = [
+      'export const Foo: React.FC<{',
+      '  title: string',
+      '  count: number',
+      '}> = ({ title, count }) => {',
+      '  return null;',
+      '};',
+    ].join('\n')
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe(['const Foo = ({ title, count }) => {', '  return null;', '};'].join('\n'))
+  })
+
+  /**
+   * Real bug confirmed live ("A Subscription Box Service For Artisanal
+   * Coffee Beans" company, 2026-11-29): a destructured parameter's inline
+   * object-type annotation — `({ title, subtitle, onMenuToggle, ...rest }:
+   * { title: string; subtitle?: string; onMenuToggle?: () => void; [key:
+   * string]: any })` — had its MEMBERS individually mangled by the bare
+   * `:\s*string`/`:\s*any` regexes (which don't know they're inside a type
+   * literal's property list), producing invalid syntax Babel's
+   * errorRecovery could only "fix" by dropping the whole declaration's
+   * value — the live "Unexpected token ... const AIKitHeader = ;" crash
+   * that blanked the entire preview.
+   */
+  it('strips a destructured parameter\'s inline object-type annotation as one unit, not member-by-member', () => {
+    const code = [
+      'function AIKitHeader({ title, subtitle, onMenuToggle, ...rest }: {',
+      '  title: string',
+      '  subtitle?: string',
+      '  onMenuToggle?: () => void',
+      '  [key: string]: any',
+      '}) {',
+      '  return title;',
+      '}',
+    ].join('\n')
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe('function AIKitHeader({ title, subtitle, onMenuToggle, ...rest }) {\n  return title;\n}')
+  })
+
+  it('does not mistake a nested object literal VALUE (identifier before ":") for a destructured-parameter type annotation', () => {
+    const code = 'const config = { a: { b: 1 }, c: { d: 2 } };'
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe(code)
+  })
+
+  it('leaves a decoy "}: {" sequence inside a string/template literal untouched', () => {
+    const code = 'function App() {\n  const snippet = "}: { foo: string }"\n  return snippet;\n}'
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toContain('"}: { foo: string }"')
+  })
 })
