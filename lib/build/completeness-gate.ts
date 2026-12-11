@@ -1067,35 +1067,50 @@ function findLandmarkElements(content: string): LandmarkMatch[] {
 }
 
 /**
- * THE SHADCN-FROM-LUCIDE MISIMPORT DETECTOR (#2185).
+ * THE SHADCN-FROM-EXTERNAL-PACKAGE MISIMPORT DETECTOR (#2185, generalized
+ * live overnight-sweep finding — field-service-management company "WpyFu_",
+ * 2026-12-10).
  *
- * Repro: showcase company "me" (chatId I_OCP4xBZI-gHBRtWT4Iy, 2026-11-04 —
- * recent, not legacy pre-gate data): `import { Button, Card, CardHeader,
- * ..., Dialog, DialogOverlay, ... } from 'lucide-react'`. 'lucide-react' is
- * a real, correctly-allowlisted npm dependency (lib/sandpack/jsx-fixer.ts's
+ * Original repro: showcase company "me" (chatId I_OCP4xBZI-gHBRtWT4Iy,
+ * 2026-11-04): `import { Button, Card, CardHeader, ..., Dialog,
+ * DialogOverlay, ... } from 'lucide-react'`. 'lucide-react' is a real,
+ * correctly-allowlisted npm dependency (lib/sandpack/jsx-fixer.ts's
  * ALLOWLISTED_PACKAGE_ROOTS) — but it is exclusively an ICON set. It has no
  * Button/Card/Dialog/Select/etc. exports; the real versions of those
  * components live locally at './components/ui/*' (lib/sandpack/
- * shadcn-bundle.ts, injected into every Sandpack sandbox). Every other
- * detector in this file only reasons about LOCAL specifiers
- * (isLocalSpecifier()) — isRuntimeProvided(), findMissingLocalImports(),
- * findMissingDefaultExports() all skip a bare package specifier like
- * 'lucide-react' entirely, so a model that hallucinates these shadcn names
- * onto an allowlisted REAL package sails through every one of them
- * unflagged: the package resolves fine, it's simply missing the requested
- * named export, which ES module interop resolves to `undefined` rather than
- * a build-time error. React then throws "Element type is invalid" the
- * instant the undefined binding renders as a JSX tag.
+ * shadcn-bundle.ts, injected into every Sandpack sandbox).
+ *
+ * This detector originally only checked the literal 'lucide-react'
+ * specifier. Live generation shows the model makes the SAME mistake onto
+ * OTHER real, allowlisted npm dependencies too — e.g. a field-service-
+ * management company's Customers.tsx: `import { Card, CardContent,
+ * Separator, Button, Dialog, DialogContent, DialogHeader, DialogTitle,
+ * DialogFooter, Label, Input } from '@radix-ui/react-dialog'`.
+ * '@radix-ui/react-dialog' is ALSO a real, allowlisted dependency
+ * (lib/build/company-scaffold.ts) — it exports Dialog primitives
+ * (Root/Trigger/Portal/Overlay/Content/Title/Description/Close), never a
+ * Card, Button, Label, Input or Separator. Same failure mode: the package
+ * resolves fine, so none of this file's other LOCAL-only detectors
+ * (isLocalSpecifier() — isRuntimeProvided(), findMissingLocalImports(),
+ * findMissingDefaultExports()) ever see it; the missing named export
+ * resolves to `undefined` via ES module interop, and React throws "Element
+ * type is invalid" the instant the undefined binding renders as a JSX tag.
+ * Any real npm package can be hallucinated this way, so this now scans
+ * named imports from EVERY external (non-local) specifier, not just
+ * 'lucide-react'.
  *
  * SHADCN_COMPOUND_NAMES is deliberately restricted to COMPOUND,
  * sub-component-shaped names (CardHeader, DialogOverlay, SelectTrigger, …)
- * — never a bare single-concept name a real lucide icon could plausibly
- * share (`Badge` and `Table` are BOTH real lucide-react icons too;
- * importing them from 'lucide-react' is entirely legitimate icon usage, not
- * a UI-kit mixup, so they are deliberately left OUT even though
- * shadcn-bundle.ts also exports same-named UI components). A compound name
- * like `DialogOverlay` or `AccordionTrigger` has no realistic lucide-icon
- * counterpart, so a single match is already strong evidence, not a guess.
+ * — never a bare single-concept name a real icon/primitive package could
+ * plausibly export under the same name (`Badge` and `Table` are BOTH real
+ * lucide-react icons too; importing them from an external package is
+ * entirely legitimate icon usage, not a UI-kit mixup, so they are
+ * deliberately left OUT even though shadcn-bundle.ts also exports
+ * same-named UI components). A compound name like `DialogOverlay` or
+ * `AccordionTrigger` has no realistic external-package counterpart — shadcn
+ * components by this exact compound naming convention only ever live
+ * locally at '@/components/ui/*' — so a single match from ANY external
+ * package is already strong evidence, not a guess.
  */
 const SHADCN_COMPOUND_NAMES = new Set([
   'CardHeader', 'CardTitle', 'CardDescription', 'CardContent', 'CardFooter',
@@ -1113,21 +1128,23 @@ const SHADCN_COMPOUND_NAMES = new Set([
 ])
 
 /**
- * Named-import external specifiers requested from `moduleSpecifier` (e.g.
- * `import { A, B as C } from 'lucide-react'` → `['A', 'B']` — the EXTERNAL
- * name requested, before any `as` rename, since that's what determines
- * whether the package actually exports it). Ignores `import type { ... }`
- * (erased at runtime) and default/namespace specifiers (not this
- * detector's concern). Scans comment-masked source, same as
- * parseLocalImports() above.
+ * Named imports requested from any NON-LOCAL (external npm package)
+ * specifier (e.g. `import { A, B as C } from 'lucide-react'` → `['A', 'B']`
+ * — the EXTERNAL name requested, before any `as` rename, since that's what
+ * determines whether the package actually exports it). A local specifier
+ * (isLocalSpecifier() — relative or `@/` alias) is skipped entirely: this
+ * detector only cares about names hallucinated onto a REAL npm package.
+ * Ignores `import type { ... }` (erased at runtime) and default/namespace
+ * specifiers (not this detector's concern). Scans comment-masked source,
+ * same as parseLocalImports() above.
  */
-function parseNamedImportsFromPackage(rawCode: string, moduleSpecifier: string): string[] {
+function parseNamedImportsFromExternalPackages(rawCode: string): string[] {
   const code = maskComments(rawCode)
-  const esc = moduleSpecifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const re = new RegExp(`import\\s+(?!type\\s)(?:[\\w$]+\\s*,\\s*)?\\{([^}]*)\\}\\s*from\\s*['"]${esc}['"]`, 'g')
+  const re = /import\s+(?!type\s)(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\s*['"]([^'"]+)['"]/g
   const names: string[] = []
   let m: RegExpExecArray | null
   while ((m = re.exec(code)) !== null) {
+    if (isLocalSpecifier(m[2])) continue
     for (const raw of m[1].split(',')) {
       const s = raw.trim()
       if (!s || /^type\s/.test(s)) continue
@@ -1140,10 +1157,12 @@ function parseNamedImportsFromPackage(rawCode: string, moduleSpecifier: string):
 
 /**
  * Returns the shadcn compound component names (e.g. `['Dialog', 'CardHeader']`
- * — reports the OFFENDING NAME, not the clause) found imported from
- * 'lucide-react' across the payload. Never throws; a file this detector
- * can't evaluate is left unflagged, not reported broken — same fail-open
- * posture as every other pure detector in this file.
+ * — reports the OFFENDING NAME, not the clause) found imported from ANY
+ * external npm package (lucide-react, @radix-ui/*, or anything else real
+ * generations have hallucinated them onto) across the payload. Never
+ * throws; a file this detector can't evaluate is left unflagged, not
+ * reported broken — same fail-open posture as every other pure detector in
+ * this file.
  */
 export function findShadcnComponentsImportedFromLucide(files?: Record<string, string>): string[] {
   if (!files || Object.keys(files).length === 0) return []
@@ -1151,7 +1170,7 @@ export function findShadcnComponentsImportedFromLucide(files?: Record<string, st
     const hits = new Set<string>()
     for (const [path, content] of Object.entries(files)) {
       if (!CODE_FILE.test(path) || typeof content !== 'string') continue
-      for (const name of parseNamedImportsFromPackage(content, 'lucide-react')) {
+      for (const name of parseNamedImportsFromExternalPackages(content)) {
         if (SHADCN_COMPOUND_NAMES.has(name)) hits.add(name)
       }
     }
