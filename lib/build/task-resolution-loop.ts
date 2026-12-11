@@ -70,6 +70,25 @@ export function isStaleInProgress(
 }
 
 /**
+ * #2291 — PURE — whether a task has already had at least one resolution
+ * attempt that deferred it back to `todo` (a Gitea-400 "Stuck" repo, a
+ * Bedrock/Anthropic failure, a timeout — see raceTaskResolution's defer
+ * paths below), as opposed to a task nothing has ever touched.
+ * updateTask() (task-store.ts) unconditionally stamps a fresh `updatedAt` on
+ * every write, including every defer-back-to-`todo` write, so a task that
+ * has been attempted at least once always has `updatedAt` strictly after
+ * `createdAt`; a genuinely untouched task has them equal (or close enough
+ * that any drift is sub-millisecond serialization noise, never the seconds
+ * a real attempt takes).
+ */
+export function hasBeenAttempted(task: Pick<BuildTask, 'createdAt' | 'updatedAt'>): boolean {
+  const created = Date.parse(task.createdAt || '')
+  const updated = Date.parse(task.updatedAt || '')
+  if (!Number.isFinite(created) || !Number.isFinite(updated)) return false
+  return updated > created
+}
+
+/**
  * v1 scope: resolve at most this many `todo` tasks per company per nightly
  * run, for a company whose plan tier could not be resolved (the most
  * conservative case — see maxTasksForTier). Each resolution is a real LLM
@@ -334,9 +353,24 @@ export async function runTaskResolutions(
       }
     }
 
+    // #2291 — pure createdAt FIFO means a single permanently-failing HEAD
+    // task (e.g. #2202's Gitea-400 class, or any other defer-forever
+    // failure) re-occupies every one of this company's limited per-run
+    // slots, night after night, forever — so every other `todo` task,
+    // however old, gets ZERO resolution attempts, confirmed live on 4
+    // companies whose per-company limit is 1 (the free/hobbyist default).
+    // Never-yet-attempted tasks (see hasBeenAttempted) are selected before
+    // already-attempted-and-deferred ones; FIFO by createdAt still applies
+    // within each bucket, so a stuck task still gets retried whenever
+    // capacity is left over after every fresh task has had a turn.
     const due = todo
       .filter((t) => !needsSplit(t.storyPoints))
-      .sort((a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime())
+      .sort((a, b) => {
+        const aAttempted = hasBeenAttempted(a)
+        const bAttempted = hasBeenAttempted(b)
+        if (aAttempted !== bAttempted) return aAttempted ? 1 : -1
+        return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
+      })
       .slice(0, limit)
 
     for (const task of due) {
