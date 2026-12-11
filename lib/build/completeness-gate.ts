@@ -691,7 +691,7 @@ export function findTruncatedFiles(files?: Record<string, string>): string[] {
         masked.trim() &&
         /\bexport\b/.test(masked) &&
         !/\bexport\s*(?:\*|\{[^}]*\})\s*from\s*['"]/.test(masked) &&
-        !/<[A-Za-z]|<>/.test(masked) &&
+        !hasJsxLikeTag(masked) &&
         !/\breturn\b/.test(masked) &&
         (/=>\s*\{/.test(masked) || /\bfunction\b[^{;]*\{/.test(masked))
       ) {
@@ -713,6 +713,29 @@ const JSX_TAG = /<([A-Z][\w$]*)(?:\.[A-Za-z_$][\w$]*)?[\s/>]/g
  * ButtonHTMLAttributes<HTMLButtonElement>`), not a JSX tag — a real JSX `<`
  * is always preceded by whitespace, punctuation, or the start of the file. */
 const IDENTIFIER_CHAR = /[A-Za-z0-9_$]/
+
+/** Any opening tag or fragment — lowercase (`<div`) or capitalized (`<Card`) — or `<>`. */
+const ANY_JSX_LIKE_TAG = /<(?:[A-Za-z]|>)/g
+
+/**
+ * findTruncatedFiles()'s own "no JSX" signal used to be a bare `/<[A-Za-z]|<>/`
+ * test, which — unlike findUndeclaredJsxComponents() right below — never
+ * excluded a generic type argument's `<`. Repro (company "a-b2b-sales-crm-
+ * for-roofing-contractors", chatId 49AttPLPQ4_5RgIohMhtY): `CallLog.tsx` is cut
+ * off right after `useState<string | null>(null)` — no return, no JSX, nothing
+ * — but that lone `<string` generic made the old check see it as "has JSX" and
+ * skip the file entirely, a false-negative on an otherwise exactly-on-signature
+ * truncation. Reuses the same "preceding char is an identifier -> generic, not
+ * JSX" rule as JSX_TAG/IDENTIFIER_CHAR below, widened to lowercase tags too.
+ */
+function hasJsxLikeTag(masked: string): boolean {
+  for (const m of masked.matchAll(ANY_JSX_LIKE_TAG)) {
+    const precedingChar = m.index > 0 ? masked[m.index - 1] : ''
+    if (precedingChar && IDENTIFIER_CHAR.test(precedingChar)) continue
+    return true
+  }
+  return false
+}
 
 /** Global/ambient identifiers a generated component may reference without a local import. */
 const KNOWN_GLOBAL_JSX = new Set([
