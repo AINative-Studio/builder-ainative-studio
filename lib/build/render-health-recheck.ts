@@ -21,7 +21,7 @@
 
 import { findMissingLocalImports, findTruncatedFiles } from './completeness-gate'
 import { validateJavaScriptCode } from '../code-validator'
-import { buildSandpackFiles } from '../sandpack/build-files'
+import { buildSandpackFiles, isNoEntrypointFallback } from '../sandpack/build-files'
 import { getBuiltinFiles } from '../sandpack/setup'
 import { shouldUseSandpack } from './preview-engine'
 
@@ -134,6 +134,17 @@ export interface RenderHealthResult {
    * this rather than suggest closing a tracking issue on it alone.
    */
   singleFileFlowUncovered: boolean
+  /**
+   * #2416 — true when the real, served `/App.tsx` (post-`buildSandpackFiles()`)
+   * is exactly the `NO_ENTRYPOINT_FALLBACK` stub, i.e. this generation never
+   * produced an App.tsx/page.tsx at all and the pipeline is only not crashing
+   * because this placeholder is standing in for a real page. `clean` is always
+   * false and `confirmedRenderBreaking` always true when this is true — a
+   * stub "this page hasn't been generated yet" screen is not a healthy company
+   * page, even though neither raw detector (missingImports/truncatedFiles) nor
+   * validateJavaScriptCode() has anything to flag on that stub's own content.
+   */
+  noEntrypoint: boolean
 }
 
 /**
@@ -162,6 +173,7 @@ export function checkRenderHealth(files: Record<string, string> | undefined): Re
       confirmedRenderBreaking: false,
       selfHealed: false,
       singleFileFlowUncovered: false,
+      noEntrypoint: false,
     }
   }
 
@@ -191,10 +203,12 @@ export function checkRenderHealth(files: Record<string, string> | undefined): Re
   // pipeline throws before this gets overwritten below, a raw validation
   // failure is never silently treated as resolved.
   let builtValidationError: string | null = validationError
+  let noEntrypoint = false
   try {
     const built = buildSandpackFiles(files)
     const builtinPaths = new Set(Object.keys(getBuiltinFiles()))
     const builtAppCode = built['/App.tsx'] ?? primaryCode
+    noEntrypoint = isNoEntrypointFallback(builtAppCode)
     builtMissingImports = findMissingLocalImports(builtAppCode, built)
     builtTruncatedFiles = findTruncatedFiles(built).filter((p) => !builtinPaths.has(p))
 
@@ -211,8 +225,8 @@ export function checkRenderHealth(files: Record<string, string> | undefined): Re
 
   const hadRawDefect = missingImports.length > 0 || truncatedFiles.length > 0 || validationError !== null
   const survivesSelfHeal =
-    builtMissingImports.length > 0 || builtTruncatedFiles.length > 0 || builtValidationError !== null
-  const confirmedRenderBreaking = hadRawDefect && survivesSelfHeal
+    builtMissingImports.length > 0 || builtTruncatedFiles.length > 0 || builtValidationError !== null || noEntrypoint
+  const confirmedRenderBreaking = (hadRawDefect && survivesSelfHeal) || noEntrypoint
   const selfHealed = hadRawDefect && !survivesSelfHeal
 
   return {
@@ -221,11 +235,12 @@ export function checkRenderHealth(files: Record<string, string> | undefined): Re
     truncatedFiles,
     validationError,
     builtValidationError,
-    clean,
+    clean: clean && !noEntrypoint,
     builtMissingImports,
     builtTruncatedFiles,
     confirmedRenderBreaking,
     selfHealed,
     singleFileFlowUncovered: !shouldUseSandpack(files),
+    noEntrypoint,
   }
 }
