@@ -165,6 +165,7 @@ vi.mock('@/lib/build/chat-store', () => ({
 }))
 vi.mock('@/lib/build/task-store', () => ({
   createTask: vi.fn(async () => ({ id: 'task-1' })),
+  listTasks: vi.fn(async () => []),
 }))
 const openIssueForNewTaskMock = vi.fn(async (..._args: any[]): Promise<any> => undefined)
 vi.mock('@/lib/build/task-resolver', () => ({
@@ -1099,6 +1100,81 @@ describe('POST /api/chat-ws — route-level coverage (#1202)', () => {
     const res = await POST(req)
     await drainSSE(res)
     // Fire-and-forget: give the detached promise chain a tick to run.
+    await new Promise((r) => setTimeout(r, 0))
+    expect(createTask).toHaveBeenCalled()
+  })
+
+  it('skips filing a duplicate backlog task when an identically-titled, still-open one already exists for this scope', async () => {
+    checkObedienceImpl = () => ({
+      ok: false,
+      persistenceGap: true,
+      aikitGaps: [],
+      primitiveComplianceGaps: [],
+      visitorTrackingGap: false,
+      fakeLeadCaptureGap: false,
+      alertInLeadCaptureGap: false,
+      fakeButtonGap: false,
+      hardcodedToggleGap: false,
+      axLandmarkGap: false,
+      axManifestGap: false,
+      axJsonLdGap: false,
+      axSkipNavGap: false,
+      axNavLabelGap: false,
+      axSectionLabelGap: false,
+      axAgentAttributesGap: false,
+      axComplexWidgetRoleGap: false,
+      reasons: ['missing /api/db persistence'],
+    })
+    resolveAppByChatIdMock.mockResolvedValueOnce({ slug: 'acme-co', ownerEmail: 'founder@example.com', gitOrg: 'acme-org' })
+    const { createTask, listTasks } = await import('@/lib/build/task-store')
+    ;(listTasks as any).mockResolvedValueOnce([
+      { id: 'task-0', title: 'Fix generation compliance gap: missing /api/db persistence', stage: 'todo' },
+    ])
+    const { POST } = await import('@/app/api/chat-ws/route')
+    const req = mockJsonRequest('http://localhost/api/chat-ws', {
+      message: 'Build a todo app',
+      chatId: 'chat-with-known-app',
+    })
+    const res = await POST(req)
+    await drainSSE(res)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(createTask).not.toHaveBeenCalled()
+    expect(openIssueForNewTaskMock).not.toHaveBeenCalled()
+  })
+
+  it('still files a new backlog task when an existing same-title task for this scope is already failed/completed/rejected', async () => {
+    checkObedienceImpl = () => ({
+      ok: false,
+      persistenceGap: true,
+      aikitGaps: [],
+      primitiveComplianceGaps: [],
+      visitorTrackingGap: false,
+      fakeLeadCaptureGap: false,
+      alertInLeadCaptureGap: false,
+      fakeButtonGap: false,
+      hardcodedToggleGap: false,
+      axLandmarkGap: false,
+      axManifestGap: false,
+      axJsonLdGap: false,
+      axSkipNavGap: false,
+      axNavLabelGap: false,
+      axSectionLabelGap: false,
+      axAgentAttributesGap: false,
+      axComplexWidgetRoleGap: false,
+      reasons: ['missing /api/db persistence'],
+    })
+    resolveAppByChatIdMock.mockResolvedValueOnce({ slug: 'acme-co', ownerEmail: 'founder@example.com', gitOrg: 'acme-org' })
+    const { createTask, listTasks } = await import('@/lib/build/task-store')
+    ;(listTasks as any).mockResolvedValueOnce([
+      { id: 'task-0', title: 'Fix generation compliance gap: missing /api/db persistence', stage: 'completed' },
+    ])
+    const { POST } = await import('@/app/api/chat-ws/route')
+    const req = mockJsonRequest('http://localhost/api/chat-ws', {
+      message: 'Build a todo app',
+      chatId: 'chat-with-known-app',
+    })
+    const res = await POST(req)
+    await drainSSE(res)
     await new Promise((r) => setTimeout(r, 0))
     expect(createTask).toHaveBeenCalled()
   })

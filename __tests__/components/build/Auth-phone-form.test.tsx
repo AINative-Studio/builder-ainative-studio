@@ -76,6 +76,9 @@ describe('Auth — phone-first form submission (#944)', () => {
     })
     render(<Auth mode="signup" />)
     fireEvent.change(screen.getByPlaceholderText('(512) 555-1234'), { target: { value: '5125551234' } })
+    // Refs #2388, core#11496: terms acceptance is now required before the
+    // phone form will even send a code.
+    fireEvent.click(screen.getByTestId('auth-phone-accept-terms'))
     fireEvent.click(screen.getByTestId('phone-send-code'))
     await screen.findByTestId('phone-submit-code')
     fireEvent.change(screen.getByPlaceholderText('123456'), { target: { value: '000000' } })
@@ -100,6 +103,10 @@ describe('Auth — phone-first form submission (#944)', () => {
     })
     render(<Auth mode="login" />)
     fireEvent.change(screen.getByPlaceholderText('(512) 555-1234'), { target: { value: '5125551234' } })
+    // Refs #2388: this form renders in 'login' mode too, and this exact test
+    // proves the login->register fallback can create a brand-new account from
+    // here — so the checkbox must be required in login mode as well.
+    fireEvent.click(screen.getByTestId('auth-phone-accept-terms'))
     fireEvent.click(screen.getByTestId('phone-send-code'))
     await screen.findByTestId('phone-submit-code')
     fireEvent.change(screen.getByPlaceholderText('123456'), { target: { value: '000000' } })
@@ -120,6 +127,7 @@ describe('Auth — phone-first form submission (#944)', () => {
     h.signIn.mockResolvedValue({ error: 'CredentialsSignin' })
     render(<Auth mode="login" />)
     fireEvent.change(screen.getByPlaceholderText('(512) 555-1234'), { target: { value: '5125551234' } })
+    fireEvent.click(screen.getByTestId('auth-phone-accept-terms'))
     fireEvent.click(screen.getByTestId('phone-send-code'))
     await screen.findByTestId('phone-submit-code')
     fireEvent.change(screen.getByPlaceholderText('123456'), { target: { value: '000000' } })

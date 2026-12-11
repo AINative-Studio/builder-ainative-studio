@@ -214,7 +214,7 @@ describe('syncTaskFromPREvent (I/O orchestration, #1086)', () => {
     )
   })
 
-  it('maps a standards-gate rejection on an open PR to failed for an existing task', async () => {
+  it('maps a standards-gate rejection on an open PR to failed for an existing task (no summary supplied — no output attached, unchanged behavior)', async () => {
     h.listTasksForCompany.mockResolvedValue([
       { id: 'real-1', scopeKey: 'founder@x.com::acme', giteaBranch: 'task/t1', stage: 'in_progress' },
     ])
@@ -222,6 +222,62 @@ describe('syncTaskFromPREvent (I/O orchestration, #1086)', () => {
     const result = await syncTaskFromPREvent(payload({ action: 'synchronize' }), 'request-changes')
     expect(result.stage).toBe('failed')
     expect(h.updateTask).toHaveBeenCalledWith('founder@x.com::acme', 'real-1', { stage: 'failed' })
+  })
+
+  /**
+   * Found during an overnight render/dashboard-integrity sweep: this was the
+   * one `stage: 'failed'` write site in the codebase that didn't attach a
+   * reason, even though `handlePRWebhook`'s own standards-gate summary was
+   * sitting right there in the same webhook call — a founder (and this
+   * loop's own health checks) looking at a `failed` task driven by a real
+   * standards-gate rejection had zero idea why. `task-resolver.ts`'s
+   * `fail()`, the `isStaleInProgress` reaper, and #2276's nightly-loop
+   * true-up fix all already attach `output` on every other `failed` write;
+   * this closes the same gap for the Gitea-webhook-driven path.
+   */
+  it('attaches the gate summary as output when a standards-gate rejection is passed through (existing task)', async () => {
+    h.listTasksForCompany.mockResolvedValue([
+      { id: 'real-1', scopeKey: 'founder@x.com::acme', giteaBranch: 'task/t1', stage: 'in_progress' },
+    ])
+    const { syncTaskFromPREvent } = await import('@/lib/git/task-sync-from-git')
+    const result = await syncTaskFromPREvent(
+      payload({ action: 'synchronize' }),
+      'request-changes',
+      'Coding standards: missing test coverage on 2 changed files',
+    )
+    expect(result.stage).toBe('failed')
+    expect(h.updateTask).toHaveBeenCalledWith('founder@x.com::acme', 'real-1', {
+      stage: 'failed',
+      output: 'Coding standards: missing test coverage on 2 changed files',
+    })
+  })
+
+  it('attaches the gate summary as output when a standards-gate rejection creates a synthetic row', async () => {
+    h.listTasksForCompany.mockResolvedValue([])
+    const { syncTaskFromPREvent } = await import('@/lib/git/task-sync-from-git')
+    await syncTaskFromPREvent(
+      payload({ action: 'opened' }),
+      'request-changes',
+      'Coding standards: missing test coverage',
+    )
+    expect(h.createTask).toHaveBeenCalledWith(
+      'git:webhook::acme',
+      expect.objectContaining({ output: 'Coding standards: missing test coverage' }),
+    )
+  })
+
+  it('does NOT attach a gate summary to a non-failed stage (approve verdict, still open → in_progress)', async () => {
+    h.listTasksForCompany.mockResolvedValue([
+      { id: 'real-1', scopeKey: 'founder@x.com::acme', giteaBranch: 'task/t1', stage: 'todo' },
+    ])
+    const { syncTaskFromPREvent } = await import('@/lib/git/task-sync-from-git')
+    const result = await syncTaskFromPREvent(
+      payload({ action: 'opened' }),
+      'approve',
+      'Standards check passed (committee review pending implementation)',
+    )
+    expect(result.stage).toBe('in_progress')
+    expect(h.updateTask).toHaveBeenCalledWith('founder@x.com::acme', 'real-1', { stage: 'in_progress' })
   })
 
   it('maps a closed-without-merge PR to rejected for an existing task', async () => {

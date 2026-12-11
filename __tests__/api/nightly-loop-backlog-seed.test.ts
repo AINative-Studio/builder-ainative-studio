@@ -285,7 +285,7 @@ describe('GET /api/build/nightly-loop — backlog task seeding (#898)', () => {
     expect(h.createTask).toHaveBeenCalledTimes(1)
   })
 
-  it('#1521 — a prior row that genuinely failed updates to failed, then still seeds a fresh task (does not get stuck)', async () => {
+  it('#1521/#2276 — a prior row that genuinely failed updates to failed WITH a real reason, then still seeds a fresh task (does not get stuck)', async () => {
     h.listEnrolled.mockResolvedValue([COMPANY_ENROLLMENT])
     h.listTasks.mockResolvedValue([
       { id: 'prior', scopeKey: 'x', title: 'Nightly backlog: Acme Co', stage: 'todo', source: 'recurring', taskId: 'swarm-task-8', createdAt: '', updatedAt: '2026-10-23T00:00:00Z' },
@@ -296,7 +296,31 @@ describe('GET /api/build/nightly-loop — backlog task seeding (#898)', () => {
     })
     await GET(req())
 
-    expect(h.updateTask).toHaveBeenCalledWith('founder@acme.co::acme-co', 'prior', { stage: 'failed' })
+    // #2276 — this write used to be `{ stage: 'failed' }` with no output at
+    // all, the one stage:'failed' write site in this codebase that silently
+    // discarded core's own real reason instead of recording it.
+    expect(h.updateTask).toHaveBeenCalledWith('founder@acme.co::acme-co', 'prior', {
+      stage: 'failed',
+      output: expect.stringContaining('"failed"'),
+    })
+    expect(h.createTask).toHaveBeenCalledTimes(1)
+  })
+
+  it('#2276 — a prior row core reports as "rejected" also gets a real reason, not a silent failed with no output', async () => {
+    h.listEnrolled.mockResolvedValue([COMPANY_ENROLLMENT])
+    h.listTasks.mockResolvedValue([
+      { id: 'prior', scopeKey: 'x', title: 'Nightly backlog: Acme Co', stage: 'todo', source: 'recurring', taskId: 'swarm-task-8', createdAt: '', updatedAt: '2026-10-23T00:00:00Z' },
+    ])
+    h.readTaskStatus.mockResolvedValue({ taskId: 'swarm-task-8', dispatchedAt: '2026-10-23T00:00:00Z', status: 'rejected' })
+    h.runNightlyLoop.mockResolvedValue({
+      companyId: 'acme-co', briefing: null, taskId: 'swarm-task-9', status: 'dispatched', detail: 'ok',
+    })
+    await GET(req())
+
+    expect(h.updateTask).toHaveBeenCalledWith('founder@acme.co::acme-co', 'prior', {
+      stage: 'rejected',
+      output: expect.stringContaining('"rejected"'),
+    })
     expect(h.createTask).toHaveBeenCalledTimes(1)
   })
 
