@@ -77,6 +77,29 @@ describe('POST /api/webhooks/gitea — task sync wiring (#1086)', () => {
     expect(verdict).toBe('approve')
   })
 
+  /**
+   * Found during an overnight render/dashboard-integrity sweep: this route
+   * computed `handlePRWebhook`'s own human-readable `summary` in the same
+   * call as `verdict`, but only ever passed `verdict` through to
+   * `syncTaskFromPREvent` — a standards-gate rejection's real explanation
+   * was available right here and simply never reached the task row it
+   * drives to `failed`. Confirms the 3rd argument is now wired through.
+   */
+  it('passes handlePRWebhook\'s own summary through to syncTaskFromPREvent, not just the verdict', async () => {
+    handlePRWebhook.mockResolvedValue({
+      ok: false,
+      verdict: 'request-changes',
+      summary: 'Coding standards: missing test coverage on 2 changed files',
+    })
+    const res = await POST(req('pull_request', prPayload()))
+    await res.json()
+    await new Promise((r) => setTimeout(r, 0))
+    const call = syncTaskFromPREvent.mock.calls[0] as any[]
+    const [, verdict, summary] = call
+    expect(verdict).toBe('request-changes')
+    expect(summary).toBe('Coding standards: missing test coverage on 2 changed files')
+  })
+
   it('does not call syncTaskFromPREvent when the payload has no pull_request/repository', async () => {
     const res = await POST(req('pull_request', { action: 'opened', number: 1 }))
     await res.json()
