@@ -512,6 +512,56 @@ function App(){
     expect(hasFakeLeadCaptureGap(code)).toBe(false)
   })
 
+  // Real, live false-NEGATIVE found 2026-12-08 (ridgeline/shingle/aimigo
+  // fresh showcase sample): a multi-file generation is concatenated for this
+  // check as `// FILE: <path>\n<content>` blocks (codeForObedienceCheck() in
+  // obedience-backfill.ts). The old `persistsLeadCapture` was a bundle-wide
+  // `usesDataLayer(code)` check, so a company's unrelated, mandated
+  // visitor-tracking beacon (`/api/db/visitors` in App.tsx) alone satisfied
+  // it — even when the waitlist form itself, in a different file
+  // (Hero.tsx), never called `/api/db/` at all. A real visitor "joining the
+  // waitlist" had their email silently discarded while this gate reported
+  // the company clean.
+  const MULTI_FILE_FAKE_WAITLIST_WITH_SIBLING_DB_CALL = `// FILE: /src/App.tsx
+function App(){
+  useEffect(() => { fetch('/api/db/visitors', { method: 'POST' }).catch(()=>{}) }, [])
+  return (<><Hero /></>)
+}
+
+// FILE: /src/components/Hero.tsx
+function Hero(){
+  const [email, setEmail] = useState('')
+  const [submitted, setSubmitted] = useState(false)
+  const handleSubmit = () => {
+    if (email.trim() && email.includes('@')) { setSubmitted(true); setEmail('') }
+  }
+  return (<input type="email" value={email} onChange={e=>setEmail(e.target.value)} onSubmit={handleSubmit} />)
+}`
+
+  it('THE BUG (ridgeline/shingle/aimigo, 2026-12-08): flags a non-persisting waitlist form even when a SIBLING file has an unrelated /api/db/ call (visitor tracking)', () => {
+    expect(hasFakeLeadCaptureGap(MULTI_FILE_FAKE_WAITLIST_WITH_SIBLING_DB_CALL)).toBe(true)
+  })
+
+  const MULTI_FILE_REAL_WAITLIST_WITH_SIBLING_DB_CALL = `// FILE: /src/App.tsx
+function App(){
+  useEffect(() => { fetch('/api/db/visitors', { method: 'POST' }).catch(()=>{}) }, [])
+  return (<><Hero /></>)
+}
+
+// FILE: /src/components/Hero.tsx
+function Hero(){
+  const [email, setEmail] = useState('')
+  const handleSubmit = async () => {
+    await fetch('/api/db/waitlist', { method: 'POST', body: JSON.stringify({ email }) }).catch(()=>{})
+    setEmail('')
+  }
+  return (<input type="email" value={email} onChange={e=>setEmail(e.target.value)} onSubmit={handleSubmit} />)
+}`
+
+  it('does NOT flag a multi-file bundle where the form\'s OWN file genuinely persists via /api/db', () => {
+    expect(hasFakeLeadCaptureGap(MULTI_FILE_REAL_WAITLIST_WITH_SIBLING_DB_CALL)).toBe(false)
+  })
+
   it('checkObedience surfaces fakeLeadCaptureGap and a reason string', () => {
     const r = checkObedience(FAKE_ALERT, 'a B2B SaaS landing page')
     expect(r.fakeLeadCaptureGap).toBe(true)
