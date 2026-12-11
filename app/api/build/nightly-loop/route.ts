@@ -709,13 +709,26 @@ async function runForCompany(
 
           const realStage = giveUp ? 'failed' : resolvedStage
           if (realStage != null && realStage !== priorUnresolved.stage) {
+            // #2276 — a GENUINE core-reported failure (stageFromSwarmStatus()
+            // mapping state.status, e.g. "error"/"cancelled", straight to
+            // 'failed'/'rejected') used to write only `{ stage: realStage }`
+            // here, with no `output` at all — the one stage:'failed' write
+            // site in this codebase that discarded its own reason instead of
+            // recording it (every other one, including the giveUp branch
+            // right below, always attaches a human-readable output).
+            // Confirmed live: shingle/silo/pathly's failed rows are ~90%+
+            // missing `output` entirely, making a genuine core failure
+            // indistinguishable from any other silent gap. `state` is always
+            // set here when `giveUp` is false and `realStage` is a terminal
+            // stage (resolvedStage only comes from `stageFromSwarmStatus(state.status)`).
+            const output = giveUp
+              ? `Gave up after ${Math.round(priorAgeHours)}h — core's swarm status endpoint never confirmed this task finished. This task was not completed; it will need to be re-queued to retry.`
+              : (realStage === 'failed' || realStage === 'rejected') && state
+                ? `Core's swarm reported this task as "${state.status}" — it did not complete. This task was not completed; it will need to be re-queued to retry.`
+                : undefined
             await updateTask(scopeKey, priorUnresolved.id, {
               stage: realStage,
-              ...(giveUp
-                ? {
-                    output: `Gave up after ${Math.round(priorAgeHours)}h — core's swarm status endpoint never confirmed this task finished. This task was not completed; it will need to be re-queued to retry.`,
-                  }
-                : {}),
+              ...(output ? { output } : {}),
             })
           }
           if (realStage != null) priorStageAfterUpdate = realStage
