@@ -34,6 +34,71 @@ describe('buildSandpackFiles — shadcn injection covers the full bundle surface
 })
 
 /**
+ * Overnight loop (2026-11-29, company 'luminary', chatId
+ * xW3lIi44cTNLYsOdeOUzj): both bundle files (shadcn-bundle.ts,
+ * aikit-bundle.ts) export every component by name only — zero `export
+ * default` in either file. A model that writes `import Button from
+ * './ui/Button'` (default-import syntax) ships a broken import: the real
+ * named binding never resolves, so `<Button>` crashes the render with
+ * "Element type is invalid". The pre-existing wrong-bundle-path safety net
+ * (#2016, detachFromWrongPathImport) only recognizes named `import { X }
+ * from` syntax and never touched this; worse, the "already imported" guard
+ * that gates re-injection is loose enough to match this exact broken
+ * default import too, so even the correct named import never got added.
+ * Confirmed live on luminary across 5 real files (Button/Card/CardContent/
+ * Label/Input/Textarea, plus a default-imported AIKitHeader whose PATH was
+ * already correct and still broken for the identical reason).
+ */
+describe('buildSandpackFiles — default-import of a named-only bundle component is corrected, not left broken (2026-11-29)', () => {
+  it('rewrites a bare default import of a shadcn component into the real named import', () => {
+    const built = buildSandpackFiles({
+      '/App.tsx':
+        "import Button from './ui/Button';\n" +
+        "export default function App(){ return <Button>Go</Button> }",
+    })
+    expect(built['/App.tsx']).toContain("import { Button } from './components/ui/button'")
+    expect(built['/App.tsx']).not.toMatch(/^import Button from/m)
+  })
+
+  it('rewrites a default import even when the written path is already correct (AIKitHeader repro)', () => {
+    const built = buildSandpackFiles({
+      '/App.tsx':
+        "import AIKitHeader from './components/aikit/AIKitHeader';\n" +
+        "export default function App(){ return <AIKitHeader title=\"Hi\" /> }",
+    })
+    expect(built['/App.tsx']).toContain("import { AIKitHeader } from './components/aikit'")
+    expect(built['/App.tsx']).not.toMatch(/^import AIKitHeader from/m)
+  })
+
+  it('fixes multiple broken default imports across multiple shadcn modules in one file', () => {
+    const built = buildSandpackFiles({
+      '/src/components/ContactFormSection.tsx':
+        "import Label from './ui/Label';\n" +
+        "import Input from './ui/Input';\n" +
+        "import Textarea from './ui/Textarea';\n" +
+        "import Button from './ui/Button';\n" +
+        "export default function ContactFormSection(){ return <form><Label/><Input/><Textarea/><Button>Send</Button></form> }",
+    })
+    const out = built['/src/components/ContactFormSection.tsx']
+    expect(out).toContain("import { Label } from './ui/label'")
+    expect(out).toContain("import { Input } from './ui/input'")
+    expect(out).toContain("import { Textarea } from './ui/textarea'")
+    expect(out).toContain("import { Button } from './ui/button'")
+    expect(out).not.toMatch(/^import (Label|Input|Textarea|Button) from/m)
+  })
+
+  it('does not touch a real default import of a user-authored component with no matching bundle name', () => {
+    const built = buildSandpackFiles({
+      '/App.tsx':
+        "import Hero from './Hero';\n" +
+        "export default function App(){ return <Hero/> }",
+      '/Hero.tsx': "export default function Hero(){ return <div>hi</div> }",
+    })
+    expect(built['/App.tsx']).toContain("import Hero from './Hero'")
+  })
+})
+
+/**
  * Real production bug (found live, 2026-10-15, during issue #1089's
  * overnight spot-check loop): the shadcn/AIKit import-injection safety net
  * always prepended './components/ui/X' (and './components/aikit') to a
