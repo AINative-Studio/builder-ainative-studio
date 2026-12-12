@@ -49,6 +49,15 @@ const rlhfService = vi.hoisted(() => ({
 }))
 vi.mock('@/lib/services/rlhf.service', () => rlhfService)
 
+// #2514: the generations table was never written in production because
+// nothing called createGeneration() outside its own test. Mocked here the
+// same way logGeneration already is, so the route's real wiring is what's
+// under test, not lib/db/queries' own insert logic (covered separately).
+const dbQueries = vi.hoisted(() => ({
+  createGeneration: vi.fn().mockResolvedValue([{ id: 'generation-id' }]),
+}))
+vi.mock('@/lib/db/queries', () => dbQueries)
+
 const promptBuilder = vi.hoisted(() => ({
   buildEnhancedPrompt: vi.fn().mockResolvedValue({
     enhancedPrompt: 'enhanced prompt text',
@@ -167,6 +176,7 @@ beforeEach(() => {
   authMock.auth.mockResolvedValue(null)
   rlhfService.logGeneration.mockResolvedValue('log-id')
   rlhfService.getActivePromptVersion.mockResolvedValue(null)
+  dbQueries.createGeneration.mockResolvedValue([{ id: 'generation-id' }])
   designTokensService.getActiveDesignTokens.mockResolvedValue(null)
   templateMatcherService.matchTemplate.mockResolvedValue({
     templateCategory: null,
@@ -252,6 +262,56 @@ describe('#1202 POST /api/chat', () => {
 
     expect(res.status).toBe(200)
     expect(rlhfService.logGeneration).not.toHaveBeenCalled()
+  })
+
+  it('#2514 non-streaming: writes a generations row for an authenticated user', async () => {
+    authMock.auth.mockResolvedValue({ user: { id: 'user-42' } })
+    openaiCreate.mockResolvedValue({
+      choices: [{ message: { content: 'generated code here' } }],
+    })
+
+    const { POST } = await import('@/app/api/chat/route')
+    const res = await POST(jsonRequest({ message: 'build me a dashboard' }))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(dbQueries.createGeneration).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chatId: body.id,
+        userId: 'user-42',
+        prompt: 'build me a dashboard',
+        generatedCode: 'generated code here',
+        model: 'kimi-k2',
+      }),
+    )
+  })
+
+  it('#2514 non-streaming: skips createGeneration for anonymous users', async () => {
+    authMock.auth.mockResolvedValue(null)
+    openaiCreate.mockResolvedValue({
+      choices: [{ message: { content: 'anon generated code' } }],
+    })
+
+    const { POST } = await import('@/app/api/chat/route')
+    const res = await POST(jsonRequest({ message: 'anonymous idea' }))
+
+    expect(res.status).toBe(200)
+    expect(dbQueries.createGeneration).not.toHaveBeenCalled()
+  })
+
+  it('#2514 non-streaming: a createGeneration failure does not break the response', async () => {
+    authMock.auth.mockResolvedValue({ user: { id: 'user-42' } })
+    openaiCreate.mockResolvedValue({
+      choices: [{ message: { content: 'generated code here' } }],
+    })
+    dbQueries.createGeneration.mockRejectedValue(new Error('db down'))
+
+    const { POST } = await import('@/app/api/chat/route')
+    const res = await POST(jsonRequest({ message: 'build me a dashboard' }))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.messages[0].content).toBe('generated code here')
   })
 
   it('non-streaming: no demo URL when the model returns empty content', async () => {
@@ -414,6 +474,38 @@ describe('#1202 POST /api/chat', () => {
     expect(rlhfService.logGeneration).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 'user-9', generatedCode: 'done code', model: 'kimi-k2' }),
     )
+  })
+
+  it('#2514 streaming: writes a generations row once the stream completes', async () => {
+    authMock.auth.mockResolvedValue({ user: { id: 'user-9' } })
+    async function* fakeStream() {
+      yield { choices: [{ delta: { content: 'done code' } }] }
+    }
+    openaiCreate.mockResolvedValue(fakeStream())
+
+    const { POST } = await import('@/app/api/chat/route')
+    const res = await POST(jsonRequest({ message: 'stream for user', streaming: true }))
+    await readSSE(res)
+
+    expect(dbQueries.createGeneration).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'user-9', generatedCode: 'done code', model: 'kimi-k2' }),
+    )
+  })
+
+  it('#2514 streaming: a createGeneration failure does not break the stream', async () => {
+    authMock.auth.mockResolvedValue({ user: { id: 'user-9' } })
+    dbQueries.createGeneration.mockRejectedValue(new Error('db down'))
+    async function* fakeStream() {
+      yield { choices: [{ delta: { content: 'done code' } }] }
+    }
+    openaiCreate.mockResolvedValue(fakeStream())
+
+    const { POST } = await import('@/app/api/chat/route')
+    const res = await POST(jsonRequest({ message: 'stream for user', streaming: true }))
+    const text = await readSSE(res)
+
+    expect(res.status).toBe(200)
+    expect(text).toContain('"done":true')
   })
 
   it('streaming: a pre-customized template short-circuits the LLM and streams the template instead', async () => {

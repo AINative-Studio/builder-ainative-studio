@@ -8,6 +8,7 @@ import { PROFESSIONAL_SYSTEM_PROMPT } from '@/lib/professional-prompt'
 import { codegenCompositionBlock } from '@/lib/build/primitive-catalog'
 import { enhancePromptWithMockData } from '@/lib/mock-data-generator'
 import { logGeneration, getActivePromptVersion } from '@/lib/services/rlhf.service'
+import { createGeneration } from '@/lib/db/queries'
 import { buildEnhancedPrompt } from '@/lib/services/prompt-builder.service'
 import { getActiveDesignTokens } from '@/lib/services/design-tokens.service'
 import { getAinativeApiKey } from '@/lib/build/env-keys'
@@ -277,6 +278,22 @@ export async function POST(request: NextRequest) {
                 }).catch(err => {
                   console.error('Failed to log generation:', err)
                 })
+                // #2514: createGeneration() existed but nothing ever called
+                // it in production, so the generations table stayed empty.
+                // Fire-and-forget, same as logGeneration above — a logging
+                // failure must never fail the user-facing generation.
+                createGeneration({
+                  chatId: responseId,
+                  userId,
+                  prompt: message,
+                  generatedCode: customizedTemplateCode,
+                  promptVersionId: promptVersionId || undefined,
+                  model: 'template',
+                  templateUsed: templateMatch?.templateName || undefined,
+                  generationTimeMs,
+                }).catch(err => {
+                  console.error('Failed to create generation record:', err)
+                })
               }
 
               // Send final event
@@ -374,6 +391,20 @@ export async function POST(request: NextRequest) {
               }).catch(err => {
                 console.error('Failed to log generation:', err)
               })
+              // #2514: see the template-streaming branch above for why this
+              // exists alongside logGeneration.
+              createGeneration({
+                chatId: responseId,
+                userId,
+                prompt: message,
+                generatedCode: fullContent,
+                promptVersionId: promptVersionId || undefined,
+                model: llamaModel,
+                templateUsed: templateMatch?.templateName || undefined,
+                generationTimeMs,
+              }).catch(err => {
+                console.error('Failed to create generation record:', err)
+              })
             }
 
             // Send final event with chat ID and demo URL
@@ -444,6 +475,20 @@ export async function POST(request: NextRequest) {
         generationTimeMs,
       }).catch(err => {
         console.error('Failed to log generation:', err)
+      })
+      // #2514: see the template-streaming branch for why this exists
+      // alongside logGeneration.
+      createGeneration({
+        chatId: responseId,
+        userId,
+        prompt: message,
+        generatedCode: generatedContent,
+        promptVersionId: promptVersionId || undefined,
+        model,
+        templateUsed: undefined,
+        generationTimeMs,
+      }).catch(err => {
+        console.error('Failed to create generation record:', err)
       })
     }
 
