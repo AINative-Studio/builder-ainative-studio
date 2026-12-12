@@ -430,6 +430,14 @@ async function runForCompany(
   resolvePlanTier: (ownerKey: string | undefined) => Promise<string | null>,
   deadline?: number,
 ): Promise<CompanyOutcome> {
+  // #2325 — a same-process approximation of runCompanyWithTimeout()'s own
+  // independent companyTimeoutMs() race, which starts ticking the instant
+  // THIS function is called (skew between the two is just the synchronous
+  // call overhead, negligible). Needed below so task admission can respect
+  // the tighter per-company ceiling, not only the much looser route-wide
+  // `deadline` — see the doc comment at the task-resolution call site.
+  const companyDeadline = Date.now() + companyTimeoutMs()
+
   const outcome: CompanyOutcome = {
     result: { companyId: e.companyId, briefing: null, taskId: null, status: 'error', detail: 'not run' },
     reportWritten: false, mediaGenerated: 0, tasksAttempted: 0, tasksCompleted: 0,
@@ -798,10 +806,26 @@ async function runForCompany(
     // maxTasksForTier): a hiccup here must never break the nightly loop,
     // and one company's backlog must never starve the shared route's
     // maxDuration budget.
+    //
+    // #2325 — the route-wide `deadline` alone isn't tight enough: by the
+    // time execution reaches here, this company has already spent part of
+    // its OWN companyTimeoutMs() ceiling (runCompanyWithTimeout's separate
+    // race, started before runForCompany was even called) on the dispatch/
+    // comms/report/media/backlog-seed steps above. runTaskResolutions()'s
+    // own admission check only compares against whichever deadline it's
+    // given — passing the plain route deadline let it admit a task whose
+    // own 90s internal safety net (raceTaskResolution's PER_TASK_TIMEOUT_MS)
+    // could be preempted by the OUTER per-company timeout firing first,
+    // abandoning the task mid-flight in an orphaned, un-awaited promise
+    // whose eventual revert-to-`todo` write may never get to run. Capping
+    // at whichever deadline is tighter means a task is only ever admitted
+    // if it can also finish (or safely self-revert) before THIS company's
+    // own ceiling, not just the shared route's.
     try {
       const scopeKey = chatScopeKey(effectiveOwnerKey, e.companyId)
       const planTier = await resolvePlanTier(effectiveOwnerKey).catch(() => null)
-      const t = await runTaskResolutions(scopeKey, e.companyId, planTier, deadline)
+      const effectiveDeadline = deadline != null ? Math.min(deadline, companyDeadline) : companyDeadline
+      const t = await runTaskResolutions(scopeKey, e.companyId, planTier, effectiveDeadline)
       outcome.tasksAttempted += t.attempted
       outcome.tasksCompleted += t.completed
       outcome.tasksMerged += t.merged || 0
