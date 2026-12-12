@@ -497,6 +497,60 @@ describe('resolveTask — end-to-end orchestration', () => {
     expect(coverageArg['changed.ts']).toBe('new') // the CHANGED version, not the old one
   })
 
+  /**
+   * #2555 — neither coverage nor a raw build check reliably catches a JSX
+   * tag rendered with no corresponding import: a transpile-only build never
+   * type-checks, and a passing test suite that doesn't render the touched
+   * component never exercises it. resolveTask() must re-run the same
+   * completeness-gate detectors register-app's checkAppReady() already uses
+   * at first generation, diffed against the PRE-edit tree.
+   */
+  describe('#2555 — edit-time completeness regression gate', () => {
+    it('fails (never merges) a task whose edit introduces a NEW undeclared JSX component, even with passing coverage', async () => {
+      h.resolveApp.mockResolvedValue({ gitOrg: 'ws-1' })
+      h.fetchRepoFiles.mockResolvedValue({
+        '/src/App.tsx': `export default function App(){ return <div>hi</div> }`,
+        '/src/components/ui/card.tsx': `export function Card(){ return <div/> }`,
+      })
+      // The implementation adds a <Card/> usage with no import — exactly the
+      // #2020/#2468/#2489/#2490/#2542/#2544 defect shape.
+      h.implementTask.mockResolvedValue({
+        ok: true,
+        files: { '/src/App.tsx': `export default function App(){ return <div><Card/></div> }` },
+      })
+      h.commitTaskWithPR.mockResolvedValue({ ok: true, prUrl: 'https://git.ainative.studio/pr/55', prNumber: 55 })
+      // Coverage itself passes — proves the gate is independent of coverage.
+      h.runCoverage.mockResolvedValue({ coveragePercent: 95, testable: true, passed: true })
+
+      const result = await resolveTask('owner::slug', TASK, 'slug')
+      expect(result.ok).toBe(false)
+      expect(result.stage).toBe('failed')
+      expect(result.reason).toMatch(/Card/)
+      expect(h.mergeTaskPR).not.toHaveBeenCalled()
+    })
+
+    it('does NOT fail when the undeclared component was ALREADY broken before this edit (legacy defect, tracked separately at #2261)', async () => {
+      h.resolveApp.mockResolvedValue({ gitOrg: 'ws-1' })
+      h.fetchRepoFiles.mockResolvedValue({
+        '/src/App.tsx': `export default function App(){ return <div><Card/></div> }`,
+        '/src/components/ui/card.tsx': `export function Card(){ return <div/> }`,
+        '/src/components/Other.tsx': `export default function Other(){ return <p>old</p> }`,
+      })
+      // Unrelated edit to a different file — the pre-existing Card defect
+      // in App.tsx must not block it.
+      h.implementTask.mockResolvedValue({
+        ok: true,
+        files: { '/src/components/Other.tsx': `export default function Other(){ return <p>new</p> }` },
+      })
+      h.commitTaskWithPR.mockResolvedValue({ ok: true, prUrl: 'https://git.ainative.studio/pr/56', prNumber: 56 })
+      h.runCoverage.mockResolvedValue({ coveragePercent: 95, testable: true, passed: true })
+
+      const result = await resolveTask('owner::slug', TASK, 'slug')
+      expect(result.ok).toBe(true)
+      expect(result.stage).toBe('completed')
+    })
+  })
+
   it('accepts a genuinely untestable app on implementation alone, but only once its build check passes (#1914)', async () => {
     h.resolveApp.mockResolvedValue({ gitOrg: 'ws-1' })
     h.fetchRepoFiles.mockResolvedValue({})
