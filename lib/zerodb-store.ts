@@ -488,6 +488,48 @@ export async function listGenerations(limit = 1000): Promise<any[]> {
   }
 }
 
+/**
+ * Remove a generation from the public showcase (#2295/#2296/#2297/#2298/etc. —
+ * confirmed-broken companies cluttering the public gallery). Sets
+ * `is_showcase: false` on the row by `chat_id` rather than deleting or
+ * regenerating it — listGenerations()'s own filter already excludes
+ * `is_showcase === false`, so this takes effect as soon as the cache clears.
+ *
+ * None of the confirmed-broken companies found during this cleanup were
+ * claimed/paying customers (checked against builder_app_registry's plan/
+ * claimedAt fields) — this only ever hides a row from the public showcase,
+ * it does not touch the underlying generated app, which stays reachable by
+ * anyone who already has its direct /build/{slug} link.
+ */
+export async function hideFromShowcase(chatId: string): Promise<boolean> {
+  const id = (chatId || '').trim()
+  if (!id) return false
+  try {
+    const result = await zerodbRequest(
+      'GET',
+      `/v1/projects/${PROJECT_ID}/database/tables/${TABLE_NAME}/rows?limit=1000`,
+      undefined,
+      { timeoutMs: 25_000, retries: 1 },
+    )
+    const row = (result?.data || []).find((r: any) => r?.row_data?.chat_id === id)
+    if (!row?.row_id) {
+      console.warn(`[ZeroDB] hideFromShowcase: no generation row found for chat_id ${id}`)
+      return false
+    }
+    const updated = await zerodbRequest(
+      'PUT',
+      `/v1/projects/${PROJECT_ID}/database/tables/${TABLE_NAME}/rows/${row.row_id}`,
+      { row_data: { ...row.row_data, is_showcase: false } },
+      { retries: 1 },
+    )
+    if (updated) genCache.clear()
+    return !!updated
+  } catch (e) {
+    console.warn('[ZeroDB] hideFromShowcase failed:', (e as Error)?.name || e)
+    return false
+  }
+}
+
 // ============================================================
 // RLHF FEEDBACK — stored in ZeroDB (survives deploys)
 // ============================================================
