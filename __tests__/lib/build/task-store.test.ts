@@ -290,6 +290,18 @@ describe('coerceTask (#55)', () => {
     const t = coerceTask({ title: 'Do it', giteaIssueNumber: 9 })
     expect(t?.giteaIssueNumber).toBe(9)
   })
+  it('coerces a persisted retry_count into retryCount', () => {
+    const t = coerceTask({ row_data: { id: 'x', title: 'Do it', retry_count: 2 } })
+    expect(t?.retryCount).toBe(2)
+  })
+  it('defaults retryCount to null when absent', () => {
+    const t = coerceTask({ title: 'Do it' })
+    expect(t?.retryCount).toBeNull()
+  })
+  it('also accepts a camelCase retryCount on the raw row', () => {
+    const t = coerceTask({ title: 'Do it', retryCount: 1 })
+    expect(t?.retryCount).toBe(1)
+  })
   it('accepts a flat row (no row_data wrapper)', () => {
     const t = coerceTask({ title: 'Flat', stage: 'todo' }, 'a::b')
     expect(t?.title).toBe('Flat')
@@ -848,6 +860,16 @@ describe('updateTask (#55)', () => {
     expect(ok).toBe(true)
     const putCall = fn.mock.calls.find((c) => /\/rows\/row-abc$/.test(String(c[0])))!
     expect(JSON.parse(putCall[1].body).row_data.gitea_branch).toBe('task/t1')
+  })
+
+  it('persists retryCount on a patch', async () => {
+    const fn = mockUpdateFlow({
+      existingRow: { row_id: 'row-abc', row_data: { id: 't1', stage: 'in_progress', scope_key: 'a::b' } },
+    })
+    const ok = await updateTask('a::b', 't1', { stage: 'todo', retryCount: 1 })
+    expect(ok).toBe(true)
+    const putCall = fn.mock.calls.find((c) => /\/rows\/row-abc$/.test(String(c[0])))!
+    expect(JSON.parse(putCall[1].body).row_data.retry_count).toBe(1)
   })
 })
 

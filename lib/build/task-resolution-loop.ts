@@ -55,6 +55,28 @@ import { isGiteaTreeLookupError } from '@/lib/git/gitea-client'
 export const STALE_IN_PROGRESS_MS = 30 * 60 * 1000
 
 /**
+ * Found during a later overnight sweep (governing-priority item 2e): the
+ * reap step below had always written `stage: 'failed'` with an output that
+ * literally promises "it will need to be re-queued to retry" — but
+ * `runTaskResolutions()` only ever selects `stage === 'todo'` tasks (see
+ * the `todo` filter a few lines down), so no code ever honored that
+ * promise. A task whose whole process got killed before `raceTaskResolution`
+ * even had a chance to run (the one case this reaper exists for, as opposed
+ * to the timeout/rejection paths `raceTaskResolution` already recovers to
+ * `todo` within the same run — see #2105/#2127) was therefore dead forever,
+ * even after whatever killed the process (an infra blip, a bad credential,
+ * a platform restart) was fixed.
+ *
+ * Fix: requeue a reaped task back to `todo` (real retry, not just the
+ * promise of one), up to this many times — tracked on the row via
+ * `retryCount` — before finally giving up and marking it `failed` for good.
+ * Bounded so a genuinely poison task (one that crashes the whole process
+ * every single time it's attempted) doesn't requeue forever with no
+ * operator-visible signal that something is structurally wrong.
+ */
+export const MAX_REAP_RETRIES = 2
+
+/**
  * PURE — whether a task is an orphaned `in_progress` row that should be
  * reaped rather than left stuck forever. See STALE_IN_PROGRESS_MS's doc.
  */
@@ -294,14 +316,25 @@ export async function runTaskResolutions(
     // Reap tasks orphaned by a killed/crashed resolution run — see
     // isStaleInProgress's doc above. Best-effort per task, same contract as
     // every other step in this loop: one reap failure must never block the
-    // rest of this run.
+    // rest of this run. See MAX_REAP_RETRIES' doc: a reaped row is genuinely
+    // requeued to `todo` (bounded), not just marked `failed` with an unkept
+    // promise to retry.
     for (const t of tasks) {
       if (!isStaleInProgress(t)) continue
+      const priorRetries = t.retryCount || 0
       try {
-        await updateTask(scopeKey, t.id, {
-          stage: 'failed',
-          output: 'Interrupted — the automated resolution process did not finish (likely a timeout or crash). This task was not completed; it will need to be re-queued to retry.',
-        })
+        if (priorRetries < MAX_REAP_RETRIES) {
+          await updateTask(scopeKey, t.id, {
+            stage: 'todo',
+            retryCount: priorRetries + 1,
+            output: `Interrupted — the automated resolution process did not finish (likely a timeout or crash). Re-queued for retry (attempt ${priorRetries + 1}/${MAX_REAP_RETRIES}).`,
+          })
+        } else {
+          await updateTask(scopeKey, t.id, {
+            stage: 'failed',
+            output: `Interrupted — the automated resolution process did not finish (likely a timeout or crash), and this task has already been re-queued ${MAX_REAP_RETRIES} time(s) with the same result. Not retrying again — needs a human look.`,
+          })
+        }
         reaped += 1
       } catch {
         /* best-effort — a reap failure leaves the row stuck for another cycle, never throws */
