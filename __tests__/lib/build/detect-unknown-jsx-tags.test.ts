@@ -50,6 +50,48 @@ describe('detectUnknownJsxTags', () => {
     expect(detectUnknownJsxTags(code, knownComponents)).toEqual(['Ghost'])
   })
 
+  it('flags an icon-map identifier only ever assigned as a bare value, never as <Tag (pathly-47FNBg/#47FNBg repro)', () => {
+    const code = `
+      function App() {
+        const features = [
+          { icon: Brain, title: 'A' },
+          { icon: Target, title: 'B' },
+          { icon: Users, title: 'C' },
+        ]
+        return features.map((feature) => <feature.icon className="w-7 h-7" />)
+      }
+    `
+    // Brain/Target also show up as real <Brain/<Target tags elsewhere in the
+    // file in the live repro; Users never does — confirm all three still get
+    // caught via the icon: value alone.
+    expect(detectUnknownJsxTags(code, knownComponents).sort()).toEqual(['Brain', 'Target', 'Users'])
+  })
+
+  it('does not flag an icon value that is already a known component', () => {
+    const code = `
+      const rows = [{ icon: Button, label: 'ok' }]
+    `
+    expect(detectUnknownJsxTags(code, knownComponents)).toEqual([])
+  })
+
+  it('matches the icon={...} JSX-prop form, not just icon:', () => {
+    const code = `
+      function Row() {
+        return <Feature icon={Sparkle} />
+      }
+    `
+    // Feature is also flagged here — it's a genuinely unknown real JSX tag,
+    // caught by the existing <Tag scan; Sparkle is the icon-map addition.
+    expect(detectUnknownJsxTags(code, knownComponents).sort()).toEqual(['Feature', 'Sparkle'])
+  })
+
+  it('does not flag a DOM/native TS type that happens to follow an icon-shaped key', () => {
+    const code = `
+      const x: { icon: HTMLButtonElement } = foo
+    `
+    expect(detectUnknownJsxTags(code, knownComponents)).toEqual([])
+  })
+
   it('still flags an undeclared component used as a non-first element in a JSX array literal', () => {
     const code = `
       function Steps() {
