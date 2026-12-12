@@ -220,6 +220,28 @@ function safeReplace(code: string, regex: RegExp, replacement: string): string {
  * function already had) rather than guessed at — over-stripping an unknown
  * type name is a worse failure mode than leaving one known-basic member
  * of a mixed union in place.
+ *
+ * Two further bugs in the same family, fixed in the same pass (both
+ * compose with the union handling above):
+ *
+ * - ARRAY-typed annotation (#2267, confirmed live 2026-11-29): a
+ *   `reduce()` accumulator like `(acc: number[], a) => {...}` only had
+ *   `: number` stripped, leaving a dangling `[]` behind — `(acc[], a) =>
+ *   {...}`, a hard SyntaxError since `acc[]` is neither valid parameter
+ *   nor destructuring syntax. Fixed by having each basic-type regex (and
+ *   each union member) also consume a trailing run of `[]`.
+ * - Dangling OPTIONAL marker (#2271, confirmed via static analysis
+ *   2026-11-30): `(title?: string)` only had `: string` stripped, leaving
+ *   `(title?)` — also not valid parameter/destructuring syntax. Fixed by
+ *   having each basic-type regex also consume an immediately preceding
+ *   `?` via a lookbehind that requires it to directly follow an
+ *   identifier character with no whitespace (the `name?:` shape), which
+ *   excludes a normally-formatted ternary's `cond ? a : b` (space before
+ *   `?`) in every realistic case.
+ *
+ * Both fixes compose: an optional array-typed param (`items?: string[]`)
+ * has its leading `?` and trailing `[]` stripped together with the type
+ * name, see the dedicated test below.
  */
 /**
  * Strip `: React.FC<{ ... }>` where the generic argument is an inline
@@ -312,7 +334,10 @@ function stripInlineParamObjectTypeAnnotations(code: string): string {
   return out
 }
 
-const UNION_TAIL = '(?:\\s*\\|\\s*(?:any|string|number|boolean))*'
+const ARRAY_SUFFIX = '(?:\\s*\\[\\])*'
+const UNION_TAIL = `(?:\\s*\\|\\s*(?:any|string|number|boolean)${ARRAY_SUFFIX})*`
+const OPTIONAL_MARKER = '(?:(?<=[A-Za-z0-9_$])\\?)?'
+
 export function stripExportsAndBasicTypes(code: string): string {
   let out = stripReactFCObjectGenerics(code)
   out = stripInlineParamObjectTypeAnnotations(out)
@@ -320,9 +345,9 @@ export function stripExportsAndBasicTypes(code: string): string {
   out = safeReplace(out, /export\s+/g, '')
   out = safeReplace(out, /:\s*React\.FC<.*?>/g, '')
   out = safeReplace(out, /:\s*React\.FC/g, '')
-  out = safeReplace(out, new RegExp(`:\\s*any${UNION_TAIL}`, 'g'), '')
-  out = safeReplace(out, new RegExp(`:\\s*string${UNION_TAIL}`, 'g'), '')
-  out = safeReplace(out, new RegExp(`:\\s*number${UNION_TAIL}`, 'g'), '')
-  out = safeReplace(out, new RegExp(`:\\s*boolean${UNION_TAIL}`, 'g'), '')
+  out = safeReplace(out, new RegExp(`${OPTIONAL_MARKER}:\\s*any${ARRAY_SUFFIX}${UNION_TAIL}`, 'g'), '')
+  out = safeReplace(out, new RegExp(`${OPTIONAL_MARKER}:\\s*string${ARRAY_SUFFIX}${UNION_TAIL}`, 'g'), '')
+  out = safeReplace(out, new RegExp(`${OPTIONAL_MARKER}:\\s*number${ARRAY_SUFFIX}${UNION_TAIL}`, 'g'), '')
+  out = safeReplace(out, new RegExp(`${OPTIONAL_MARKER}:\\s*boolean${ARRAY_SUFFIX}${UNION_TAIL}`, 'g'), '')
   return out
 }

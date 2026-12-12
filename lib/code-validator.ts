@@ -716,13 +716,20 @@ function autoFixCode(code: string): { code: string; fixes: string[] } {
 
   // Fix 10: AX Standard — Enforce single h1 per page
   // Convert all <h1> after the first one to <h2> (and </h1> to </h2>)
-  // Masked against comments first: an unmasked scan counts a `<h1>` mentioned
-  // inside a `//`/`/* */` comment (e.g. a leftover draft or JSDoc example) as
-  // a real heading, which can demote the page's only real <h1> to <h2>, or —
-  // when the comment's snippet has an opening tag with no matching closing
-  // tag — desync the independent open/close counters below and emit
-  // mismatched `<h2>...</h1>` JSX, a guaranteed Babel/Sandpack parse error.
-  const maskedForH1 = maskCommentsForUnresolvedScan(fixedCode)
+  // Masked against comments AND string/template-literal content (#2310):
+  // an unmasked scan counts a `<h1>` mentioned inside a `//`/`/* */` comment
+  // (e.g. a leftover draft or JSDoc example) — or inside a quoted string /
+  // template literal, e.g. a docs/blog/SEO-tool company's generated page
+  // literally displaying `"<h1>Example</h1>"` as instructional text — as a
+  // real heading. Either shape can demote the page's only real <h1> to
+  // <h2>, or — when the mentioned snippet has an opening tag with no
+  // matching closing tag in the same masked region — desync the
+  // independent open/close counters below and emit mismatched
+  // `<h2>...</h1>` JSX, a guaranteed Babel/Sandpack parse error.
+  // maskCommentsForUnresolvedScan alone only blanked comments, missing the
+  // string/template case; maskCommentsAndStringsForShadowScan (already used
+  // elsewhere in this file for exactly this reason) blanks both.
+  const maskedForH1 = maskCommentsAndStringsForShadowScan(fixedCode)
   let h1Count = 0
   fixedCode = fixedCode.replace(/<h1(\s|>)/g, (match, _p1, offset: number) => {
     if (maskedForH1.slice(offset, offset + match.length).trim() === '') return match
@@ -1516,8 +1523,13 @@ function maskCommentsForUnresolvedScan(code: string): string {
  * this ALSO blanks string/template content (not just comments), since a
  * declaration-shaped line inside a template-literal demo snippet is exactly
  * as fake as one inside a comment for this specific line-anchored scan.
+ *
+ * Exported (#2310) so the AX-5 single-h1 scan below, and its unmasked
+ * sibling copy in app/api/preview/[id]/route.ts's `enforceSingleH1()`, can
+ * reuse the same string-and-comment-blind view instead of each hand-rolling
+ * their own partial mask.
  */
-function maskCommentsAndStringsForShadowScan(code: string): string {
+export function maskCommentsAndStringsForShadowScan(code: string): string {
   let out = ''
   let i = 0
   while (i < code.length) {

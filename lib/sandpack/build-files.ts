@@ -271,6 +271,38 @@ function detachFromWrongPathImport(code: string, name: string, acceptableModules
 }
 
 /**
+ * Overnight loop (2026-11-29, company 'luminary', chatId xW3lIi44cTNLYsOdeOUzj):
+ * every real shadcn/AIKit bundle component (lib/sandpack/shadcn-bundle.ts,
+ * aikit-bundle.ts) is a NAMED export only — neither bundle file has a single
+ * `export default`. A model that writes `import Button from './ui/Button'`
+ * (default-import syntax, sometimes also the wrong path case) ships an import
+ * that resolves to `undefined` at the real default binding, so `<Button>`
+ * renders as "Element type is invalid" — the exact blank/crashed-preview
+ * class this pipeline's other safety nets (#2016, #1165, #1089) already
+ * guard against for the NAMED-import form, but this form slips through both:
+ * `detachFromWrongPathImport` above only matches `import { ... } from`
+ * (requires braces, line 260), and the "already imported" guard a few lines
+ * below (`import\s+.*\b${name}\b.*from\s+`) is loose enough to match this
+ * exact broken default import too, so the correct named import is never
+ * (re-)injected either. Confirmed live: luminary's HeroSection/BandSection/
+ * WhoForSection/TestimonialsSection/ContactFormSection.tsx all default-import
+ * Button/Card/CardContent/Label/Input/Textarea this way, and separately its
+ * App.tsx default-imports AIKitHeader from the otherwise-correct
+ * './components/aikit/AIKitHeader' path — broken for the identical reason
+ * even though the path itself resolves to a real bundle file.
+ *
+ * Strips a bare `import Name from '...'` line (no braces — a pure default
+ * import of exactly this one binding) for any name this pipeline knows is a
+ * named-only bundle export, regardless of the path written, so the
+ * subsequent used-component injection below sees it as genuinely
+ * unimported and adds the real named import.
+ */
+function detachFromWrongDefaultImport(code: string, name: string): string {
+  const defaultImportLineRe = new RegExp(`^import\\s+${name}\\s*from\\s*(['"])([^'"]+)\\1\\s*;?\\s*$`, 'gm')
+  return code.replace(defaultImportLineRe, '')
+}
+
+/**
  * #1099 item 8 / #2416: the placeholder `/App.tsx` content `buildSandpackFiles()`
  * synthesizes when a generation produced no App.tsx/page.tsx anywhere. Exported
  * so callers that re-verify a company's render health (e.g.
@@ -720,9 +752,14 @@ export function buildSandpackFiles(files: Record<string, string>, shim?: Sandpac
     {
       // #2016: detach a used component from a wrong-bundle import first, so
       // the "already imported" check just below can't be fooled by it.
+      // Overnight loop (2026-11-29): also detach from a broken DEFAULT
+      // import of the same name — these bundle files have no default
+      // export, so `import Name from '...'` is never a real binding, but
+      // without this it falsely reads as "already imported" below.
       for (const c of aikitComponents) {
         if (new RegExp(`<${c}[\\s/>]`).test(maskCommentsAndStrings(fixed))) {
           fixed = detachFromWrongPathImport(fixed, c, bundlePathsByComponent[c])
+          fixed = detachFromWrongDefaultImport(fixed, c)
         }
       }
       const fixedNoComments = maskCommentsAndStrings(fixed)
@@ -740,11 +777,14 @@ export function buildSandpackFiles(files: Record<string, string>, shim?: Sandpac
       // #2016: same wrong-bundle-import blind spot as the AIKit guard above
       // — detach a used component from any import whose path isn't a bundle
       // that really exports it, so an import of the right name from the
-      // wrong shadcn submodule doesn't defeat the correction below.
+      // wrong shadcn submodule doesn't defeat the correction below. Also
+      // detach a broken default import of the same name (2026-11-29 — see
+      // detachFromWrongDefaultImport's doc comment).
       for (const components of Object.values(shadcnMap)) {
         for (const c of components) {
           if (new RegExp(`<${c}[\\s/>]`).test(maskCommentsAndStrings(fixed))) {
             fixed = detachFromWrongPathImport(fixed, c, bundlePathsByComponent[c])
+            fixed = detachFromWrongDefaultImport(fixed, c)
           }
         }
       }
