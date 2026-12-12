@@ -152,19 +152,6 @@ function looksLikeLeadCapture(code: string): boolean {
 }
 
 /**
- * A multi-file generation bundle is concatenated for checkObedience() as
- * `// FILE: <path>\n<content>` blocks per file (see codeForObedienceCheck()
- * in obedience-backfill.ts and the equivalent chat-ws assembly). Splits back
- * into those per-file chunks; returns null for a single-file generation
- * (nothing to split), so callers fall back to treating the whole string as
- * one file.
- */
-function splitByFileMarker(code: string): string[] | null {
-  if (!/^\/\/ FILE: .+$/m.test(code)) return null
-  return code.split(/^\/\/ FILE: .+$/m).filter((chunk) => chunk.trim().length > 0)
-}
-
-/**
  * Does the code actually persist the captured email anywhere real? Note:
  * builder's OWN /api/build/lead is NOT a valid answer here — it's an internal
  * route for builder.ainative.studio's own visitor capture (requires the

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getPreview, isPreviewStreaming, storePreview, getSSRPreview, getChatData } from '@/lib/preview-store'
 import { getDesignSystem } from '@/lib/design-systems/catalog'
 import { googleFontsUrl } from '@/lib/theme-system'
-import { validateJavaScriptCode, sanitizeForSandpack } from '@/lib/code-validator'
+import { validateJavaScriptCode, sanitizeForSandpack, maskCommentsAndStringsForShadowScan } from '@/lib/code-validator'
 import { detectRootComponent, applyComponentRewrite } from '@/lib/component-detector'
 import { flattenMultiFile, flattenParsedFiles } from '@/lib/build/flatten-multifile'
 import { stubTruncatedFiles, stubMissingLocalComponents } from '@/lib/sandpack/build-files'
@@ -84,6 +84,43 @@ export function stripTypeScriptInterfaces(code: string): string {
     headRe.lastIndex = lastIndex
   }
   out += code.slice(lastIndex)
+  return out
+}
+
+/**
+ * AX-5 ENFORCEMENT: convert every `<h1>`/`</h1>` after the first real one to
+ * `<h2>`/`</h2>` (single-h1-per-page rule).
+ *
+ * Extracted (#2310) from an inline block further down this handler that ran
+ * a completely unmasked `<h1([\s>])` / `</h1>` regex directly against raw
+ * `componentCode` — a `<h1` mentioned inside a comment OR a quoted string /
+ * template literal (e.g. a docs/blog/SEO-tool company's generated page
+ * literally displaying `"<h1>Example</h1>"` as instructional text) counted
+ * as a real heading, which could demote the page's only genuine `<h1>` to
+ * `<h2>`, or desync the independent open/close counters into mismatched
+ * `<h2>...</h1>` JSX — a guaranteed Babel/Sandpack parse error. This is a
+ * SEPARATE copy of the same bug class #1917 fixed in
+ * `lib/code-validator.ts`'s `autoFixCode()` — that fix never touched this
+ * route's own inline block. Now both share the same comment-and-string-
+ * blind mask (`maskCommentsAndStringsForShadowScan`).
+ */
+export function enforceSingleH1(code: string): string {
+  const masked = maskCommentsAndStringsForShadowScan(code)
+  let h1Idx = 0
+  let out = code.replace(/<h1(\s|>)/g, (match, after: string, offset: number) => {
+    if (masked.slice(offset, offset + match.length).trim() === '') return match
+    h1Idx++
+    return h1Idx > 1 ? '<h2' + after : match
+  })
+  if (h1Idx > 1) {
+    let closeIdx = 0
+    out = out.replace(/<\/h1>/g, (match, offset: number) => {
+      if (masked.slice(offset, offset + match.length).trim() === '') return match
+      closeIdx++
+      return closeIdx > 1 ? '</h2>' : '</h1>'
+    })
+    console.log(`[Preview] AX-5: Converted ${h1Idx - 1} extra <h1> to <h2>`)
+  }
   return out
 }
 
@@ -575,20 +612,10 @@ export async function GET(
   // the fix has real unit test coverage instead of living only inline here.
   componentCode = dedupeProvidedComponents(componentCode)
 
-  // AX-5 ENFORCEMENT: Convert extra <h1> tags to <h2> (single h1 rule)
-  let h1Idx = 0
-  componentCode = componentCode.replace(/<h1([\s>])/g, (match: string, after: string) => {
-    h1Idx++
-    return h1Idx > 1 ? '<h2' + after : match
-  })
-  if (h1Idx > 1) {
-    let closeIdx = 0
-    componentCode = componentCode.replace(/<\/h1>/g, () => {
-      closeIdx++
-      return closeIdx > 1 ? '</h2>' : '</h1>'
-    })
-    console.log(`[Preview] AX-5: Converted ${h1Idx - 1} extra <h1> to <h2>`)
-  }
+  // AX-5 ENFORCEMENT: Convert extra <h1> tags to <h2> (single h1 rule).
+  // See enforceSingleH1()'s own doc comment (#2310) for why this is masked
+  // against comments/strings rather than a bare regex.
+  componentCode = enforceSingleH1(componentCode)
 
   // SAFETY NET: Scan for undefined PascalCase JSX components and pre-define them as fallbacks.
   // This prevents "X is not defined" ReferenceErrors that crash the entire page.

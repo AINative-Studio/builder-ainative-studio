@@ -307,6 +307,21 @@ describe('countH1Tags', () => {
     const code = '<h2>Section</h2>\n// TODO: add back <h1>Title</h1>'
     expect(countH1Tags(code)).toBe(0)
   })
+
+  it('#2311: does not count a <h1> mention inside a quoted string', () => {
+    const code = '<h1>Real Title</h1>\nconst demo = "<h1>Example</h1>"'
+    expect(countH1Tags(code)).toBe(1)
+  })
+
+  it('#2311: does not count a <h1> mention inside a template literal', () => {
+    const code = '<h1>Real Title</h1>\nconst demo = `<h1>Example</h1>`'
+    expect(countH1Tags(code)).toBe(1)
+  })
+
+  it('#2311: still counts zero when the only <h1> mention is inside a quoted string', () => {
+    const code = '<h2>Section</h2>\nconst demo = "<h1>Title</h1>"'
+    expect(countH1Tags(code)).toBe(0)
+  })
 })
 
 describe('checkNoUnsafeDangerousHtml', () => {

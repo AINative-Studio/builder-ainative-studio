@@ -139,6 +139,82 @@ describe('stripExportsAndBasicTypes', () => {
   })
 
   /**
+   * Real bug confirmed live (#2267 investigation, 2026-11-29, `K_q91O`
+   * repro): an array-typed basic annotation on a `reduce()` accumulator —
+   * `(acc: number[], a) => {...}` — only had `: number` stripped, leaving
+   * `acc[]` behind: `(acc[], a) => {...}`, a hard SyntaxError ("Unexpected
+   * token") since `acc[]` is neither a valid parameter nor a valid
+   * destructuring pattern.
+   */
+  it('#2267 — strips an ARRAY-typed basic annotation completely, not leaving a dangling "[]" behind', () => {
+    const code = 'const regionData = alliances.reduce((acc: number[], a) => {\n  return acc;\n}, []);'
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe('const regionData = alliances.reduce((acc, a) => {\n  return acc;\n}, []);')
+  })
+
+  it('#2267 — strips a UNION of array-typed basic annotations completely', () => {
+    const code = 'const f = (x: number[] | string[]) => x;'
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe('const f = (x) => x;')
+  })
+
+  /**
+   * Real bug confirmed via static analysis (2026-11-30): an optional
+   * parameter/property annotation (`title?: string`) only had its
+   * `: string` portion stripped, leaving the optional marker dangling on
+   * the bare identifier — `title?` — which is not valid parameter or
+   * destructuring syntax in plain JS and throws "Unexpected token" at
+   * parse time.
+   */
+  it('#2271 — strips a dangling "?" optional-parameter marker along with its basic-type annotation', () => {
+    const code = 'function Foo(title?: string) { return title; }'
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe('function Foo(title) { return title; }')
+  })
+
+  it('#2271 — strips the optional marker on multiple optional basic-typed params in one signature', () => {
+    const code = 'function Foo(count?: number, active?: boolean, label?: any) { return count; }'
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe('function Foo(count, active, label) { return count; }')
+  })
+
+  it('#2271 — strips the optional marker together with a union of known basic types', () => {
+    const code = 'function Foo(id?: number | string) { return id; }'
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe('function Foo(id) { return id; }')
+  })
+
+  it('#2271 — does not mistake a ternary\'s "? ... :" (space before "?") for an optional-parameter marker', () => {
+    const code = 'const x = isReady ? "a" : "b";'
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe(code)
+  })
+
+  it('#2271 — leaves a decoy "title?: string" sequence inside a string literal untouched', () => {
+    const code = 'const snippet = "title?: string";'
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe(code)
+  })
+
+  /**
+   * Combined case (#2267 + #2271 composing): an OPTIONAL, ARRAY-typed
+   * parameter — `items?: string[]` — is the shape left unverified by
+   * either individual fix's own test suite. Both the leading `?` and the
+   * trailing `[]` must be consumed together with the type name in one
+   * span, or either a dangling `?` or a dangling `[]` is left behind.
+   */
+  it('#2267 + #2271 combined — strips an OPTIONAL ARRAY-typed basic annotation completely, leaving neither "?" nor "[]" dangling', () => {
+    const code = 'function Foo(items?: string[]) { return items; }'
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe('function Foo(items) { return items; }')
+  })
+
+  it('#2267 + #2271 combined — strips a UNION of optional array-typed basic annotations completely', () => {
+    const code = 'function Foo(items?: number[] | string[]) { return items; }'
+    const out = stripExportsAndBasicTypes(code)
+    expect(out).toBe('function Foo(items) { return items; }')
+  })
+  /**
    * Real bug confirmed live (a generated "B2B Sales CRM for Roofing
    * Contractors" company, 2026-11-29): a `React.FC<{...}>` prop type whose
    * object literal contains a function-typed member — `onMove: (deal: any,
