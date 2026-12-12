@@ -50,6 +50,26 @@ jobs:
           fi
           echo "✅ No AI attribution found in commits"
 
+      # #2518: a clean commit MESSAGE isn't enough -- GitHub's squash-merge
+      # auto-synthesizes a "Co-authored-by:" trailer from every distinct
+      # author/committer EMAIL across the PR's raw commits, independent of
+      # what those commits' messages say. PR #2332 slipped through the
+      # message-only check above because the commit body had no attribution
+      # text at all; the commit's git author identity itself was
+      # `claude <noreply@anthropic.com>`, which GitHub then surfaced as a
+      # trailer on main's squash commit. Catch that identity directly.
+      - name: Check commit author/committer identities for AI attribution
+        if: github.event_name == 'pull_request'
+        run: |
+          echo "Checking commit author/committer identities..."
+          git log --format="%ae%n%ce" origin/${{ github.base_ref }}..HEAD > /tmp/identities.txt
+
+          if grep -iE "(noreply@anthropic\.com|noreply@openai\.com|claude@anthropic\.com)" /tmp/identities.txt; then
+            echo "::error::A commit's author or committer identity is an AI tool's own identity (e.g. noreply@anthropic.com). This WILL produce a 'Co-authored-by' trailer when GitHub squash-merges, even if the commit message itself has no attribution text. Re-commit with 'git commit --amend --author' (or an equivalent rebase) using the real author's identity before merging."
+            exit 1
+          fi
+          echo "✅ No AI-tool identities found in commit author/committer fields"
+
       - name: Check PR description for AI attribution
         if: github.event_name == 'pull_request'
         env:
