@@ -31,23 +31,53 @@
  *     it matched 9/9 genuinely-200-and-otherwise-healthy companies in the
  *     sample that led to this module).
  *
- * This module only ever checks the RELIABLE signal. It makes no claim at
- * all when that signal is absent — the only honest statement a tool with no
- * real browser can make. It does not run a Babel/React bundle; it does not
+ * A SECOND reliable, server-rendered terminal page exists in the same route
+ * (~line 253-299): once the `?_r=` retry loop for a missing/not-yet-persisted
+ * generation hits `MAX_RETRIES` (20), it returns a plain "Preview Unavailable"
+ * document directly — no bundle, no React — showing the chat id back to the
+ * visitor. Found live (#2245/#2280's repro chat_ids, 2026-11-29/30) still
+ * reading as neither broken-server-side nor looksLikeRealBundle under a
+ * single-signal check, so an automated sweep that only ever curls `_r=0`
+ * silently reports these as merely "inconclusive" instead of confirmed-
+ * broken. The route's `ErrorBoundary` comment block mentions the phrase
+ * "Preview Unavailable" in passing (plain prose, no markup) — present in
+ * every healthy bundle too — so matching requires the literal heading tag
+ * (closing `</h2>` included) AND the `Chat ID: <code` marker that only the
+ * real terminal page ever emits, the same two-marker shape as the first
+ * reliable signal. This second signal is folded into `brokenServerSide`
+ * (not a separate boolean): both pages mean "no app will ever render here
+ * without intervention," and a caller that only checks `brokenServerSide`
+ * — the obvious thing to do — must not miss this failure mode just because
+ * it has a different root cause than the first one. `reason` says which.
+ *
+ * This module only ever checks these RELIABLE signals. It makes no claim at
+ * all when both are absent — the only honest statement a tool with no real
+ * browser can make. It does not run a Babel/React bundle; it does not
  * mutate anything; it needs no credentials (the preview route is public).
  */
 
 const RELIABLE_FAILURE_HEADING = '>This build needs another pass<'
 const RELIABLE_FAILURE_REGEN_BUTTON = 'id="regen"'
 
+const RELIABLE_RETRIES_EXHAUSTED_HEADING = '>Preview Unavailable</h2>'
+const RELIABLE_RETRIES_EXHAUSTED_CHATID_MARKER = 'Chat ID: <code'
+
 export interface SingleFilePreviewHealth {
-  /** True when the real server-side pre-validation failure page was served. */
+  /** True when a real server-side terminal failure page was served (pre-validation failure or retries-exhausted). */
   brokenServerSide: boolean
   /**
-   * False means this HTML carries neither the reliable failure signal nor
-   * any sign of a genuine rendered bundle — e.g. an empty or non-HTML
-   * response. Still not proof of health; just that nothing conclusive
-   * (good or bad) was found via this static check.
+   * Which terminal failure page matched, when `brokenServerSide` is true —
+   * useful for routing each shape to the right root-cause investigation
+   * instead of lumping both under one undifferentiated "broken" bucket.
+   * Omitted entirely when `brokenServerSide` is false.
+   */
+  reason?: 'validation-failed' | 'retries-exhausted'
+  /**
+   * False means this HTML carries neither reliable failure signal nor any
+   * sign of a genuine rendered bundle — e.g. an empty or non-HTML response,
+   * or (most commonly) a still-in-budget "Preparing your preview…" /
+   * "Generating your app…" polling page. Still not proof of health; just
+   * that nothing conclusive (good or bad) was found via this static check.
    */
   looksLikeRealBundle: boolean
 }
@@ -60,8 +90,18 @@ export function checkSingleFilePreviewHealth(html: string | undefined | null): S
     return { brokenServerSide: false, looksLikeRealBundle: false }
   }
 
-  const brokenServerSide =
+  const validationFailed =
     html.includes(RELIABLE_FAILURE_HEADING) && html.includes(RELIABLE_FAILURE_REGEN_BUTTON)
+  const retriesExhausted =
+    html.includes(RELIABLE_RETRIES_EXHAUSTED_HEADING) &&
+    html.includes(RELIABLE_RETRIES_EXHAUSTED_CHATID_MARKER)
+
+  const brokenServerSide = validationFailed || retriesExhausted
+  const reason: SingleFilePreviewHealth['reason'] = validationFailed
+    ? 'validation-failed'
+    : retriesExhausted
+      ? 'retries-exhausted'
+      : undefined
 
   // A real bundle response is a full HTML document with a script tag that
   // loads React (the same crossorigin unpkg.com React UMD build every
@@ -71,5 +111,5 @@ export function checkSingleFilePreviewHealth(html: string | undefined | null): S
   // kind of error page this module doesn't yet know about).
   const looksLikeRealBundle = !brokenServerSide && /react(-dom)?@18\/umd\/react/.test(html)
 
-  return { brokenServerSide, looksLikeRealBundle }
+  return { brokenServerSide, ...(reason ? { reason } : {}), looksLikeRealBundle }
 }
