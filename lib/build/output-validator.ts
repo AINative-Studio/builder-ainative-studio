@@ -38,7 +38,7 @@
  */
 
 import type { StandardsCheck, StandardsResult } from './coding-standards'
-import { findMatchingBracket as sharedFindMatchingBracket, findBacktickEnd, maskComments, resolveStringOpen } from './bracket-scanner'
+import { findMatchingBracket as sharedFindMatchingBracket, findBacktickEnd, maskComments, maskCommentsAndStrings, resolveStringOpen } from './bracket-scanner'
 
 // ---------------------------------------------------------------------------
 // Rule 1: dangerouslySetInnerHTML on non-static content
@@ -244,13 +244,16 @@ const H1_OPEN_TAG_PATTERN = /<h1[\s>]/gi
 /**
  * PURE. Counts top-level <h1> opening tags in the generated code.
  *
- * Scans a comment-masked view of `code` (#1826, same technique as #1715's
- * fix elsewhere in this file): a commented-out example or leftover-draft
- * mention of `<h1>` must not inflate the count and wrongly fail an
+ * Scans a comment-AND-string/template-literal-masked view of `code` (#1826
+ * for the comment case, #2311 for strings/templates — same technique as
+ * #1715's fix elsewhere in this file): a commented-out example, OR a
+ * quoted-string/template-literal example (e.g. a docs/blog/SEO-tool
+ * company's generated page literally displaying `"<h1>Example</h1>"` as
+ * instructional text), must not inflate the count and wrongly fail an
  * otherwise-compliant single-h1 page.
  */
 export function countH1Tags(code: string): number {
-  const matches = maskComments(code).match(H1_OPEN_TAG_PATTERN)
+  const matches = maskCommentsAndStrings(code).match(H1_OPEN_TAG_PATTERN)
   return matches ? matches.length : 0
 }
 
