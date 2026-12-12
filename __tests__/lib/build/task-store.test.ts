@@ -1069,3 +1069,133 @@ describe('listTasksForCompany (#1086)', () => {
     expect(fn).toHaveBeenCalledTimes(3)
   })
 })
+
+// ---------------------------------------------------------------------------
+// #2312 — the /query endpoint's single `limit: MAX_LOAD_TASKS` page has no
+// confirmed ordering guarantee, so a company with more real rows than one
+// page could silently lose tasks (confirmed live: vesto's completed "Fix CTA
+// button handlers" task vanished once 200+ newer rows filled the window).
+// listTasksForCompany/updateTask now page defensively instead of trusting a
+// single capped request.
+// ---------------------------------------------------------------------------
+describe('listTasksForCompany pagination beyond MAX_LOAD_TASKS (#2312)', () => {
+  beforeEach(() => { process.env.ZERODB_API_KEY = 'k' })
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+  function rowFor(i: number) {
+    const n = String(i).padStart(4, '0')
+    return {
+      row_data: {
+        id: `t-${n}`,
+        title: `Task ${n}`,
+        scope_key: 'founder@x.com::acme',
+        // Millisecond-indexed so every value is a trivially valid, strictly
+        // increasing ISO timestamp regardless of how large `i` gets.
+        updated_at: new Date(Date.UTC(2026, 0, 1, 0, 0, 0, i)).toISOString(),
+      },
+    }
+  }
+
+  it('walks every page when the server honors `skip`, recovering a task that a single 200-row page would have missed', async () => {
+    const allRows = Array.from({ length: 250 }, (_, i) => rowFor(i))
+    const fn = vi.fn(async (url: string, init?: any) => {
+      const skip = JSON.parse(init.body).skip ?? 0
+      const page = allRows.slice(skip, skip + MAX_LOAD_TASKS)
+      return { ok: true, status: 200, json: async () => ({ data: page }), text: async () => '' } as any
+    })
+    vi.stubGlobal('fetch', fn)
+
+    const tasks = await listTasksForCompany('acme')
+
+    expect(tasks).toHaveLength(250)
+    expect(tasks.map((t) => t.id)).toContain('t-0000') // oldest row, past the first 200-row window
+    // Sorted newest-updated first — the last-generated row has the latest timestamp.
+    expect(tasks[0].id).toBe('t-0249')
+    expect(fn).toHaveBeenCalledTimes(2) // one full 200-row page + one 50-row remainder page
+  })
+
+  it('stops after one wasted extra call when `skip` is silently ignored (same single-page result as before, no regression)', async () => {
+    const fullPage = Array.from({ length: 200 }, (_, i) => rowFor(i))
+    const fn = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ data: fullPage }), // identical response regardless of `skip`
+      text: async () => '',
+    }))
+    vi.stubGlobal('fetch', fn)
+
+    const tasks = await listTasksForCompany('acme')
+
+    expect(tasks).toHaveLength(200) // deduped, not 400
+    expect(fn).toHaveBeenCalledTimes(2) // page 0, then page 1 detects zero new rows and stops
+  })
+
+  it('does not re-truncate a real >200-row result back down to MAX_LOAD_TASKS', async () => {
+    const allRows = Array.from({ length: 220 }, (_, i) => rowFor(i))
+    const fn = vi.fn(async (url: string, init?: any) => {
+      const skip = JSON.parse(init.body).skip ?? 0
+      const page = allRows.slice(skip, skip + MAX_LOAD_TASKS)
+      return { ok: true, status: 200, json: async () => ({ data: page }), text: async () => '' } as any
+    })
+    vi.stubGlobal('fetch', fn)
+    const tasks = await listTasksForCompany('acme')
+    expect(tasks.length).toBe(220)
+  })
+
+  it('falls through to the single-page rows-scan fallback when the primary query exhausts retries and returns null, instead of silently reading that as zero tasks (#2240/#2241, generalized through the paging helper)', async () => {
+    let call = 0
+    const fn = vi.fn(async (url: string, init?: any) => {
+      call++
+      const u = String(url)
+      // The primary /query path retries once (2 attempts), both non-ok ->
+      // zerodbRequest returns null without throwing.
+      if (u.endsWith('/query') && init?.method === 'POST') {
+        return { ok: false, status: 500, json: async () => ({}), text: async () => '' } as any
+      }
+      // The fallback GET rows scan succeeds with a real row.
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ data: [{ row_data: { id: 'a', title: 'fallback task', scope_key: 'founder@x.com::acme' } }] }),
+        text: async () => '',
+      } as any
+    })
+    vi.stubGlobal('fetch', fn)
+    const tasks = await listTasksForCompany('acme')
+    expect(tasks.map((t) => t.id)).toEqual(['a'])
+    expect(call).toBeGreaterThanOrEqual(3) // 2 exhausted query attempts + at least 1 fallback call
+  })
+})
+
+describe('updateTask finds a row past the first page when the server honors `skip` (#2312)', () => {
+  beforeEach(() => { process.env.ZERODB_API_KEY = 'k' })
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+  it('updates a real task whose row sits past the first MAX_LOAD_TASKS window', async () => {
+    const filler = Array.from({ length: 200 }, (_, i) => ({
+      row_id: `row-filler-${i}`,
+      row_data: { id: `filler-${i}`, stage: 'todo', scope_key: 'a::b' },
+    }))
+    const target = { row_id: 'row-target', row_data: { id: 't1', stage: 'in_progress', scope_key: 'a::b', title: 'real work' } }
+    const fn = vi.fn(async (url: string, init?: any) => {
+      const u = String(url)
+      if (u.endsWith('/query') && init?.method === 'POST') {
+        const skip = JSON.parse(init.body).skip ?? 0
+        const page = skip === 0 ? filler : [target]
+        return { ok: true, status: 200, json: async () => ({ data: page }), text: async () => '' } as any
+      }
+      if (/\/rows\/row-target$/.test(u) && init?.method === 'PUT') {
+        return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => '' } as any
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => '' } as any
+    })
+    vi.stubGlobal('fetch', fn)
+
+    const ok = await updateTask('a::b', 't1', { stage: 'completed' })
+
+    expect(ok).toBe(true)
+    const putCall = fn.mock.calls.find((c) => /\/rows\/row-target$/.test(String(c[0])))!
+    expect(JSON.parse(putCall[1].body).row_data.stage).toBe('completed')
+    expect(JSON.parse(putCall[1].body).row_data.title).toBe('real work')
+  })
+})
