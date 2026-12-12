@@ -1259,3 +1259,38 @@ export function findDuplicateLandmarkElements(code: string): DuplicateLandmark[]
     return []
   }
 }
+
+/**
+ * EDIT-TIME REGRESSION GATE (#2555): findMissingLocalImports/
+ * findUndeclaredJsxComponents above are only ever wired into checkAppReady()
+ * (lib/build/ready-gate.ts), which gates a generation BEFORE its first
+ * register-app persistence. Nothing re-runs them when an already-registered
+ * company's code is later changed — a founder's live-chat edit
+ * (app/api/build/edit-app/route.ts) or a nightly backlog task both go
+ * through task-resolver.ts's resolveTask(), whose only verification is test
+ * coverage / a raw build check, neither of which reliably catches "JSX tag
+ * used with no import" (a transpile-only build never type-checks; a test
+ * suite that doesn't render the touched component never exercises it). An
+ * edit can introduce this exact defect class and ship straight to
+ * merge+redeploy with nothing catching it.
+ *
+ * Diffs the two detectors' output BEFORE vs. AFTER the edit so a legacy
+ * defect already present in the company's current code (out of scope here —
+ * that's the retroactive backfill sweep, #2261) never blocks an unrelated
+ * edit; only a genuinely NEW regression introduced by THIS change is
+ * reported.
+ */
+export function findNewCompletenessRegressions(
+  beforeFiles: Record<string, string>,
+  afterFiles: Record<string, string>,
+): string[] {
+  const before = new Set([
+    ...findMissingLocalImports('', beforeFiles),
+    ...findUndeclaredJsxComponents('', beforeFiles),
+  ])
+  const after = [
+    ...findMissingLocalImports('', afterFiles),
+    ...findUndeclaredJsxComponents('', afterFiles),
+  ]
+  return [...new Set(after)].filter((name) => !before.has(name))
+}
