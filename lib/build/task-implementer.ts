@@ -10,15 +10,15 @@
  * artifacts, never app code. This is genuinely new capability, built fresh.
  *
  * v1 scope (deliberately narrow, per the #373 scoping pass):
- *   - Single attempt per provider, no retry loop — an honest failure
- *     surfaces immediately rather than silently retrying or fabricating
- *     success. The one exception (found live 2026-11-16 on `groundwork`/
- *     `wallkind`): a Bedrock daily-token-quota 429 (same signature #1802
- *     fixed on the live-generation path) can never be fixed by retrying the
- *     SAME exhausted account, so a single fallback attempt against a
- *     different provider (direct Anthropic, when configured) is tried
- *     before giving up — this is a provider failover, not a "try again and
- *     hope" retry loop.
+ *   - Single attempt, no retry loop — an honest failure surfaces
+ *     immediately rather than silently retrying or fabricating success.
+ *     #2237: a Bedrock daily-token-quota 429 used to retry once against a
+ *     direct-Anthropic fallback client, but that path depends on an
+ *     ANTHROPIC_API_KEY this deployment doesn't actually rely on (Bedrock is
+ *     the real, intended provider for every Anthropic model here) — the
+ *     fallback silently failed too (401 invalid x-api-key), producing a
+ *     confusing double-error with no real recovery path either way. Removed;
+ *     a Bedrock 429 now fails clearly as a deferred-for-quota task instead.
  *   - Full-file context for every existing file (confirmed via
  *     lib/build/multifile-emphasis.ts: generated apps are bounded/small —
  *     sidebar+table+kanban+charts+settings scale, not a large codebase — so
@@ -28,7 +28,7 @@
  *     the result. This module does not touch git or run tests itself.
  */
 
-import { getClaudeCompletion, getFallbackCompletion, isBedrockRateLimited, type ClaudeCompletion } from '@/lib/build/claude-completion'
+import { getClaudeCompletion, isBedrockRateLimited, type ClaudeCompletion } from '@/lib/build/claude-completion'
 import type { BuildTask } from '@/lib/build/task-store'
 
 export interface ImplementTaskResult {
@@ -202,16 +202,9 @@ export async function implementTask(
     return await callImplementation(claude, system, user)
   } catch (e) {
     if (isBedrockRateLimited(e)) {
-      const fallback = getFallbackCompletion(claude)
-      if (fallback) {
-        try {
-          return await callImplementation(fallback, system, user)
-        } catch (e2) {
-          return {
-            ok: false,
-            reason: `Implementation call failed: ${e instanceof Error ? e.message : String(e)} (fallback also failed: ${e2 instanceof Error ? e2.message : String(e2)})`,
-          }
-        }
+      return {
+        ok: false,
+        reason: 'Bedrock daily token quota exhausted — task deferred, will retry next run.',
       }
     }
     return {
