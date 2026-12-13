@@ -127,9 +127,16 @@ describe('markEmailUndeliverableForAddress (#840)', () => {
   })
 
   it('returns empty when the underlying read fails (never fabricates a match)', async () => {
-    vi.mocked(fetch).mockResolvedValueOnce(failResponse(500))
-    const flagged = await markEmailUndeliverableForAddress('admin@ainative.studio', 'bounced')
-    expect(flagged).toEqual([])
+    vi.useFakeTimers()
+    try {
+      vi.mocked(fetch).mockResolvedValue(failResponse(500))
+      const promise = markEmailUndeliverableForAddress('admin@ainative.studio', 'bounced')
+      await vi.runAllTimersAsync()
+      const flagged = await promise
+      expect(flagged).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('returns empty when no company is owned by the address', async () => {

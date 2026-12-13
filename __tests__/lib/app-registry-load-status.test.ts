@@ -78,9 +78,16 @@ describe('listAllAppsWithStatus', () => {
   })
 
   it('listAllApps() still returns [] (not throwing) on a real failure — pre-existing fail-open callers are unaffected', async () => {
-    vi.mocked(fetch).mockResolvedValueOnce(failResponse(500))
-    const apps = await listAllApps()
-    expect(apps).toEqual([])
+    vi.useFakeTimers()
+    try {
+      vi.mocked(fetch).mockResolvedValue(failResponse(500))
+      const promise = listAllApps()
+      await vi.runAllTimersAsync()
+      const apps = await promise
+      expect(apps).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   /**
@@ -209,22 +216,34 @@ describe('builder_app_registry pagination (#1106)', () => {
   })
 
   it('fails closed (ok:false, verified:false) when a LATER page fails, never returning a partial result as confirmed', async () => {
-    const page0 = Array.from({ length: 1000 }, (_, i) => row(`co-${i}`))
-    const fn = vi.fn(async (url: string | URL | Request) => {
-      if (String(url).includes('skip=1000')) {
-        return { ok: false, status: 500, text: async () => '{"detail":"boom"}' } as unknown as Response
-      }
-      const body = { data: page0.map((r) => ({ row_data: r })), has_more: true }
-      return { ok: true, status: 200, text: async () => JSON.stringify(body) } as unknown as Response
-    })
-    vi.stubGlobal('fetch', fn)
-    const listResult = await listAllAppsWithStatus()
-    expect(listResult.ok).toBe(false)
-    expect(listResult.apps).toEqual([])
+    vi.useFakeTimers()
+    try {
+      const page0 = Array.from({ length: 1000 }, (_, i) => row(`co-${i}`))
+      const fn = vi.fn(async (url: string | URL | Request) => {
+        if (String(url).includes('skip=1000')) {
+          // #2137: 500 is now retryable (REGISTRY_FETCH_MAX_RETRIES) — every
+          // attempt on this page must keep failing for this test to still
+          // reach its real "page genuinely never recovers" scenario.
+          return { ok: false, status: 500, text: async () => '{"detail":"boom"}' } as unknown as Response
+        }
+        const body = { data: page0.map((r) => ({ row_data: r })), has_more: true }
+        return { ok: true, status: 200, text: async () => JSON.stringify(body) } as unknown as Response
+      })
+      vi.stubGlobal('fetch', fn)
+      const listPromise = listAllAppsWithStatus()
+      await vi.runAllTimersAsync()
+      const listResult = await listPromise
+      expect(listResult.ok).toBe(false)
+      expect(listResult.apps).toEqual([])
 
-    vi.stubGlobal('fetch', fn)
-    const verified = await resolveAppVerified('co-999')
-    expect(verified.verified).toBe(false)
-    expect(verified.entry).toBeNull()
+      vi.stubGlobal('fetch', fn)
+      const verifiedPromise = resolveAppVerified('co-999')
+      await vi.runAllTimersAsync()
+      const verified = await verifiedPromise
+      expect(verified.verified).toBe(false)
+      expect(verified.entry).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

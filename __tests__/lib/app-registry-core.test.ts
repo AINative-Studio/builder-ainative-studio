@@ -110,10 +110,20 @@ describe('resolveApp', () => {
   })
 
   it('returns null when the fetch response is not ok', async () => {
-    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
-    fetchMock.mockResolvedValueOnce(failResponse())
-    const result = await resolveApp('acme')
-    expect(result).toBeNull()
+    vi.useFakeTimers()
+    try {
+      const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
+      // #2137: a 500 is retryable, so every attempt (not just the first) must
+      // resolve to a real failing Response, or the mock queue running dry
+      // mid-retry would resolve to undefined.
+      fetchMock.mockResolvedValue(failResponse())
+      const promise = resolveApp('acme')
+      await vi.runAllTimersAsync()
+      const result = await promise
+      expect(result).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('returns null when no rows match the slug', async () => {
@@ -440,10 +450,17 @@ describe('listAppsForOwner', () => {
   })
 
   it('returns empty array on a non-ok response', async () => {
-    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
-    fetchMock.mockResolvedValueOnce(failResponse())
-    const result = await listAppsForOwner('founder@acme.com')
-    expect(result).toEqual([])
+    vi.useFakeTimers()
+    try {
+      const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
+      fetchMock.mockResolvedValue(failResponse())
+      const promise = listAppsForOwner('founder@acme.com')
+      await vi.runAllTimersAsync()
+      const result = await promise
+      expect(result).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('returns empty array without throwing when fetch rejects', async () => {
@@ -541,10 +558,17 @@ describe('claimCompanyProject', () => {
   // as the confirmed-absent `not_registered` — same anti-pattern already fixed
   // on claimSubdomain/fulfillPaidPlan, left out of #1486's setter-only sweep.
   it('#1492: returns lookup_failed (not not_registered) when the registry read itself is unverified', async () => {
-    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
-    fetchMock.mockResolvedValueOnce(failResponse(500))
-    const res = await claimCompanyProject('acme', 'jwt-token')
-    expect(res).toEqual({ ok: false, claimed: false, reason: 'lookup_failed' })
+    vi.useFakeTimers()
+    try {
+      const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
+      fetchMock.mockResolvedValue(failResponse(500))
+      const promise = claimCompanyProject('acme', 'jwt-token')
+      await vi.runAllTimersAsync()
+      const res = await promise
+      expect(res).toEqual({ ok: false, claimed: false, reason: 'lookup_failed' })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('returns not_tmp when there is no zerodbProjectId (never provisioned)', async () => {
@@ -873,10 +897,17 @@ describe('reconcilePlanFulfillment', () => {
   // confirmed no-op (e.g. "already on the right plan") — both used to collapse
   // to the identical {planFixed:false, keyClaimed:false}.
   it('#1492: marks lookupFailed on an unverified initial registry read (non-ok response, not a rejection)', async () => {
-    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
-    fetchMock.mockResolvedValueOnce(failResponse(500))
-    const res = await reconcilePlanFulfillment('acme', 'pro', 'jwt')
-    expect(res).toEqual({ planFixed: false, keyClaimed: false, lookupFailed: true })
+    vi.useFakeTimers()
+    try {
+      const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
+      fetchMock.mockResolvedValue(failResponse(500))
+      const promise = reconcilePlanFulfillment('acme', 'pro', 'jwt')
+      await vi.runAllTimersAsync()
+      const res = await promise
+      expect(res).toEqual({ planFixed: false, keyClaimed: false, lookupFailed: true })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('does not attempt a claim when there is no zerodbProjectId (never provisioned)', async () => {
@@ -939,15 +970,47 @@ describe('fetchAllRegistryRows caching (#1172)', () => {
   })
 
   it('a failed fetch does not poison the cache — the next call retries for real rather than repeating ok:false', async () => {
-    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
-    fetchMock.mockResolvedValueOnce(failResponse(429)) // rate-limited, the real #1172 shape
-    const first = await resolveApp('acme')
-    expect(first).toBeNull()
+    vi.useFakeTimers()
+    try {
+      const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
+      // #2137: a 429 now retries internally (REGISTRY_FETCH_MAX_RETRIES=3)
+      // before giving up — mock it failing on every attempt within this one
+      // resolveApp() call, so the whole call still ends ok:false/null overall.
+      fetchMock.mockResolvedValue(failResponse(429))
+      const firstPromise = resolveApp('acme')
+      await vi.runAllTimersAsync()
+      const first = await firstPromise
+      expect(first).toBeNull()
 
-    fetchMock.mockResolvedValueOnce(rowsResponse([row('acme')]))
-    const second = await resolveApp('acme')
-    expect(second?.slug).toBe('acme')
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+      fetchMock.mockReset()
+      fetchMock.mockResolvedValueOnce(rowsResponse([row('acme')]))
+      const second = await resolveApp('acme')
+      expect(second?.slug).toBe('acme')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('#2137: recovers from a transient 429 within the same call via internal retry, never surfacing a false null', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
+      // First attempt rate-limited, second attempt (after the internal
+      // backoff) succeeds — this is the exact #2137 scenario: a short-lived
+      // rate-limit window that clears before the caller gives up.
+      fetchMock
+        .mockResolvedValueOnce(failResponse(429))
+        .mockResolvedValueOnce(rowsResponse([row('acme')]))
+
+      const promise = resolveApp('acme')
+      await vi.runAllTimersAsync()
+      const result = await promise
+
+      expect(result?.slug).toBe('acme')
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('a write (registerApp) invalidates the cache so the very next read is never stale', async () => {
