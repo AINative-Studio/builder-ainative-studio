@@ -73,6 +73,7 @@ import { commitTaskWithPR } from '@/lib/git/task-git-sync'
 import { resolveAppVerified, setAppRailwayService } from '@/lib/build/app-registry'
 import { implementTask } from '@/lib/build/task-implementer'
 import { runCoverage, runBuildCheck } from '@/lib/build/coverage-runner'
+import { findNewCompletenessRegressions } from '@/lib/build/completeness-gate'
 import { updateTask, type BuildTask } from '@/lib/build/task-store'
 import { deployCompanyFromGitea, companyDeployEnabled } from '@/lib/build/company-deploy'
 import { BUILDER_WORKSPACE_ID } from '@/lib/build/instant-db'
@@ -477,7 +478,23 @@ export async function resolveTask(scopeKey: string, task: BuildTask, slug: strin
   // app's own `npm run build` as the real gate instead of accepting the
   // change on faith.
   const buildCheck = coverage.testable || coverage.sandboxRefused ? undefined : await runBuildCheck(fullTree)
-  const outcome = decideOutcomeFromCoverage(coverage, undefined, buildCheck)
+  let outcome = decideOutcomeFromCoverage(coverage, undefined, buildCheck)
+
+  // #2555 — neither coverage nor a raw build check reliably catches a JSX
+  // tag rendered with no corresponding import (a transpile-only build never
+  // type-checks; a test suite that doesn't render the touched component
+  // never exercises it). Re-run the same completeness-gate detectors
+  // register-app's checkAppReady() already uses at first generation, diffed
+  // against the PRE-edit tree so a pre-existing, unrelated legacy defect
+  // never blocks this edit — only a regression this change actually
+  // introduced overrides an otherwise-passing coverage/build outcome.
+  const newRegressions = findNewCompletenessRegressions(existingFiles, fullTree)
+  if (newRegressions.length > 0) {
+    outcome = {
+      stage: 'failed',
+      reason: `This change introduces render-breaking defect(s): JSX component(s) rendered/imported but never defined or imported — ${newRegressions.join(', ')}. Not merged.`,
+    }
+  }
 
   await reportDeploymentHealthStage(
     'builder_company_task',
@@ -485,7 +502,12 @@ export async function resolveTask(scopeKey: string, task: BuildTask, slug: strin
     'coverage',
     outcome.stage === 'completed' ? 'ok' : 'failed',
     outcome.reason,
-    { coveragePercent: coverage.coveragePercent, testable: coverage.testable, buildPassed: buildCheck?.passed },
+    {
+      coveragePercent: coverage.coveragePercent,
+      testable: coverage.testable,
+      buildPassed: buildCheck?.passed,
+      newCompletenessRegressions: newRegressions.length > 0 ? newRegressions : undefined,
+    },
   )
 
   if (traceId) {
