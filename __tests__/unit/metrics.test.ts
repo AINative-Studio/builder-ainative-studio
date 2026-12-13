@@ -368,57 +368,66 @@ describe('Metrics Module Unit Tests', () => {
 
   describe('Integration with Subagents', () => {
     it('should track full orchestrator workflow metrics', async () => {
-      const collector = createMetricsCollector(
-        'integration-test-session',
-        'Create a test component',
-        'claude-sonnet-4-20250514',
-        'test-user',
-        'test-chat'
-      )
+      // Real setTimeout delays only guarantee a *minimum* wait, so the
+      // Date.now() deltas MetricsCollector records can occasionally land
+      // fractionally under the nominal delay under load (issue #2591).
+      // Fake timers make the simulated delays exact.
+      vi.useFakeTimers()
+      try {
+        const collector = createMetricsCollector(
+          'integration-test-session',
+          'Create a test component',
+          'claude-sonnet-4-20250514',
+          'test-user',
+          'test-chat'
+        )
 
-      // Simulate design subagent
-      collector.startSubagent('design')
-      await new Promise((resolve) => setTimeout(resolve, 100))
-      collector.endSubagent('design', true, {
-        inputTokens: 150,
-        outputTokens: 75,
-        totalTokens: 225,
-      })
+        // Simulate design subagent
+        collector.startSubagent('design')
+        await vi.advanceTimersByTimeAsync(100)
+        collector.endSubagent('design', true, {
+          inputTokens: 150,
+          outputTokens: 75,
+          totalTokens: 225,
+        })
 
-      // Simulate code subagent
-      collector.startSubagent('code')
-      await new Promise((resolve) => setTimeout(resolve, 200))
-      collector.endSubagent('code', true, {
-        inputTokens: 300,
-        outputTokens: 150,
-        totalTokens: 450,
-      })
+        // Simulate code subagent
+        collector.startSubagent('code')
+        await vi.advanceTimersByTimeAsync(200)
+        collector.endSubagent('code', true, {
+          inputTokens: 300,
+          outputTokens: 150,
+          totalTokens: 450,
+        })
 
-      // Simulate validation subagent
-      collector.startSubagent('validation')
-      await new Promise((resolve) => setTimeout(resolve, 50))
-      collector.endSubagent('validation', true, {
-        inputTokens: 100,
-        outputTokens: 50,
-        totalTokens: 150,
-      })
+        // Simulate validation subagent
+        collector.startSubagent('validation')
+        await vi.advanceTimersByTimeAsync(50)
+        collector.endSubagent('validation', true, {
+          inputTokens: 100,
+          outputTokens: 50,
+          totalTokens: 150,
+        })
 
-      const metrics = await collector.complete()
+        const metrics = await collector.complete()
 
-      // Verify complete metrics structure
-      expect(metrics.sessionId).toBe('integration-test-session')
-      expect(metrics.success).toBe(true)
+        // Verify complete metrics structure
+        expect(metrics.sessionId).toBe('integration-test-session')
+        expect(metrics.success).toBe(true)
 
-      // Verify all timings are recorded
-      expect(metrics.designTime).toBeGreaterThanOrEqual(100)
-      expect(metrics.codeTime).toBeGreaterThanOrEqual(200)
-      expect(metrics.validationTime).toBeGreaterThanOrEqual(50)
-      expect(metrics.totalTime).toBeGreaterThanOrEqual(350)
+        // Verify all timings are recorded
+        expect(metrics.designTime).toBeGreaterThanOrEqual(100)
+        expect(metrics.codeTime).toBeGreaterThanOrEqual(200)
+        expect(metrics.validationTime).toBeGreaterThanOrEqual(50)
+        expect(metrics.totalTime).toBeGreaterThanOrEqual(350)
 
-      // Verify token totals
-      expect(metrics.tokenUsage.total.totalTokens).toBe(825)
-      expect(metrics.tokenUsage.total.inputTokens).toBe(550)
-      expect(metrics.tokenUsage.total.outputTokens).toBe(275)
+        // Verify token totals
+        expect(metrics.tokenUsage.total.totalTokens).toBe(825)
+        expect(metrics.tokenUsage.total.inputTokens).toBe(550)
+        expect(metrics.tokenUsage.total.outputTokens).toBe(275)
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('should handle failed subagent in workflow', async () => {
