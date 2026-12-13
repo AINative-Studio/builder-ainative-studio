@@ -1063,18 +1063,44 @@ async function fetchAllRegistryRows(): Promise<{ rows: RegistryRow[]; ok: boolea
   return promise
 }
 
+// #2137: a single page fetch previously had ZERO retry on any non-ok status,
+// including a 429. The nightly loop's own per-task-resolution read of this
+// same registry can land inside a real ZeroDB rate-limit window (confirmed
+// live: a burst of "rate_limit_exceeded" 429s immediately followed by
+// `[task-store] updateTask failed`, matching #2137's "fresh in_progress row,
+// updatedAt frozen seconds after creation" signature exactly) — one failed
+// page silently truncated the whole registry read to `ok:false`.
+//
+// A FEW short, capped retries (not the API's own `retry_after`, which can be
+// a full 60s — far too long relative to the nightly loop's own per-batch
+// budget, see `budgetMs` in the loop's own logs) gives a short rate-limit
+// blip a real chance to clear without blowing the caller's own time budget.
+const REGISTRY_FETCH_MAX_RETRIES = 3
+const REGISTRY_FETCH_RETRY_DELAY_MS = 500
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 async function fetchAllRegistryRowsUncached(): Promise<{ rows: RegistryRow[]; ok: boolean }> {
   const all: RegistryRow[] = []
   for (let page = 0; page < MAX_REGISTRY_PAGES; page++) {
     const skip = page * REGISTRY_PAGE_SIZE
-    const res = await fetch(`${rowsUrl()}?limit=${REGISTRY_PAGE_SIZE}&skip=${skip}`, {
-      headers: headers(), signal: AbortSignal.timeout(20000),
-    })
-    if (!res.ok) {
-      console.error(`[app-registry] fetchAllRegistryRows failed on page ${page}: ${res.status} ${await res.text().catch(() => '')}`.slice(0, 300))
+    let res: Response | null = null
+    for (let attempt = 0; attempt <= REGISTRY_FETCH_MAX_RETRIES; attempt++) {
+      res = await fetch(`${rowsUrl()}?limit=${REGISTRY_PAGE_SIZE}&skip=${skip}`, {
+        headers: headers(), signal: AbortSignal.timeout(20000),
+      })
+      if (res.ok) break
+      const retryable = res.status === 429 || res.status >= 500
+      if (!retryable || attempt === REGISTRY_FETCH_MAX_RETRIES) break
+      await sleep(REGISTRY_FETCH_RETRY_DELAY_MS * (attempt + 1))
+    }
+    if (!res!.ok) {
+      console.error(`[app-registry] fetchAllRegistryRows failed on page ${page}: ${res!.status} ${await res!.text().catch(() => '')}`.slice(0, 300))
       return { rows: all, ok: false }
     }
-    const data = JSON.parse(await res.text())
+    const data = JSON.parse(await res!.text())
     const rows = Array.isArray(data) ? data : data.data || data.rows || []
     all.push(...rows)
     const hasMore = Array.isArray(data) ? rows.length === REGISTRY_PAGE_SIZE : Boolean(data?.has_more)

@@ -176,14 +176,24 @@ describe('setApp* unverified-lookup handling (#1486)', () => {
 
       // ---- Case 3: UNVERIFIED LOOKUP — the #1486 fix ----
       it('throws RegistryLookupUnverifiedError (never a silent false) when the read itself fails', async () => {
-        const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
-        fetchMock.mockResolvedValue(readFailedResponse())
+        vi.useFakeTimers()
+        try {
+          const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
+          // #2137: 503 is retryable, so the underlying registry read now
+          // retries internally before giving up — fake timers avoid paying
+          // the real backoff delay for what's still, overall, a failed read.
+          fetchMock.mockResolvedValue(readFailedResponse())
 
-        await expect(call('acme')).rejects.toThrow(RegistryLookupUnverifiedError)
+          const promise = expect(call('acme')).rejects.toThrow(RegistryLookupUnverifiedError)
+          await vi.runAllTimersAsync()
+          await promise
 
-        // And it never attempted the write it was being blamed for.
-        const postCall = fetchMock.mock.calls.find((c: any[]) => c[1]?.method === 'POST')
-        expect(postCall).toBeUndefined()
+          // And it never attempted the write it was being blamed for.
+          const postCall = fetchMock.mock.calls.find((c: any[]) => c[1]?.method === 'POST')
+          expect(postCall).toBeUndefined()
+        } finally {
+          vi.useRealTimers()
+        }
       })
 
       it('throws RegistryLookupUnverifiedError when the read REJECTS outright', async () => {

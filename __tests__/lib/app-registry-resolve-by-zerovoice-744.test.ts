@@ -66,9 +66,16 @@ describe('resolveAppByZeroVoiceNumber (#744)', () => {
   })
 
   it('returns null when the underlying read fails (never fabricates a match)', async () => {
-    vi.mocked(fetch).mockResolvedValueOnce(failResponse(500))
-    const result = await resolveAppByZeroVoiceNumber('+15551234567')
-    expect(result).toBeNull()
+    vi.useFakeTimers()
+    try {
+      vi.mocked(fetch).mockResolvedValue(failResponse(500))
+      const promise = resolveAppByZeroVoiceNumber('+15551234567')
+      await vi.runAllTimersAsync()
+      const result = await promise
+      expect(result).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('excludes a soft-deleted company even if its number matches', async () => {

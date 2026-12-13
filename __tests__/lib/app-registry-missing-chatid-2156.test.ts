@@ -77,10 +77,17 @@ describe('listRegistryEntriesMissingChatId (#2156)', () => {
   })
 
   it('reports ok:false (not an empty result) when the registry read fails', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(failResponse()))
+    vi.useFakeTimers()
+    try {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(failResponse()))
 
-    const { apps, ok } = await listRegistryEntriesMissingChatId()
-    expect(ok).toBe(false)
-    expect(apps).toEqual([])
+      const promise = listRegistryEntriesMissingChatId()
+      await vi.runAllTimersAsync()
+      const { apps, ok } = await promise
+      expect(ok).toBe(false)
+      expect(apps).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
