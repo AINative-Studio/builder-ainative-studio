@@ -82,6 +82,48 @@ describe('hideFromShowcase (#2298 showcase cleanup)', () => {
     expect(result).toBe(false)
   })
 
+  it('#2402-recurrence: hides EVERY row for a chat_id with multiple append-only rows, not just the first match', async () => {
+    const { hideFromShowcase } = await import('@/lib/zerodb-store')
+    const olderRow = {
+      row_id: 'row-older',
+      row_data: { chat_id: 'Zx--3qWIxcFcvV-pQWChf', generated_code: 'short/broken', is_showcase: true },
+    }
+    const newerRow = {
+      row_id: 'row-newer',
+      row_data: { chat_id: 'Zx--3qWIxcFcvV-pQWChf', generated_code: 'a'.repeat(2500), is_showcase: true },
+    }
+    // Table listing has no ordering guarantee — the real repro had the row a
+    // naive `.find()` hits first NOT be the one the showcase actually surfaces.
+    fetchMock.mockResolvedValueOnce(okResponse({ data: [olderRow, newerRow] }))
+    fetchMock.mockResolvedValueOnce(okResponse({ success: true }))
+    fetchMock.mockResolvedValueOnce(okResponse({ success: true }))
+
+    const result = await hideFromShowcase('Zx--3qWIxcFcvV-pQWChf')
+
+    expect(result).toBe(true)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    const putUrls = fetchMock.mock.calls.slice(1).map(([url]) => String(url))
+    expect(putUrls).toContain('https://api.ainative.studio/api/v1/projects/5dfbc60c-7463-4e21-ac68-9bbe536f9adf/database/tables/generations/rows/row-older')
+    expect(putUrls).toContain('https://api.ainative.studio/api/v1/projects/5dfbc60c-7463-4e21-ac68-9bbe536f9adf/database/tables/generations/rows/row-newer')
+    for (const [, opts] of fetchMock.mock.calls.slice(1)) {
+      expect(JSON.parse(opts.body).row_data.is_showcase).toBe(false)
+    }
+  })
+
+  it('#2402-recurrence: reports failure (not a silent partial success) when only some of a chat_id\'s rows get hidden', async () => {
+    const { hideFromShowcase } = await import('@/lib/zerodb-store')
+    const rowA = { row_id: 'row-a', row_data: { chat_id: 'multi-1', is_showcase: true } }
+    const rowB = { row_id: 'row-b', row_data: { chat_id: 'multi-1', is_showcase: true } }
+    fetchMock.mockResolvedValueOnce(okResponse({ data: [rowA, rowB] }))
+    fetchMock.mockResolvedValueOnce(okResponse({ success: true })) // row-a PUT succeeds
+    fetchMock.mockResolvedValueOnce(errResponse(500, 'server error')) // row-b PUT fails
+    fetchMock.mockResolvedValueOnce(errResponse(500, 'server error')) // row-b PUT retry also fails
+
+    const result = await hideFromShowcase('multi-1')
+
+    expect(result).toBe(false)
+  })
+
   it('clears the generations cache after a successful hide, so the next list reflects it', async () => {
     const { hideFromShowcase, listGenerations } = await import('@/lib/zerodb-store')
 
