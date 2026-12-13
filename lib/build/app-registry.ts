@@ -1018,7 +1018,15 @@ const REGISTRY_PAGE_SIZE = 1000
 // write from the same moment isn't guaranteed visible to a concurrent read
 // either way).
 const REGISTRY_CACHE_MS = 5_000
-let registryCache: { at: number; promise: Promise<{ rows: Array<{ row_data?: AppEntry }>; ok: boolean }> } | null = null
+
+/**
+ * A raw registry row as ZeroDB returns it: `row_data` is the caller-controlled
+ * AppEntry payload, `created_at` is the server-assigned insert timestamp for
+ * THIS specific row (unique per write, unlike `row_data.createdAt` below).
+ */
+type RegistryRow = { row_data?: AppEntry; created_at?: string }
+
+let registryCache: { at: number; promise: Promise<{ rows: RegistryRow[]; ok: boolean }> } | null = null
 
 /** Test-only: clears the shared registry-fetch cache so each test's own mocked
  * fetch response is actually exercised rather than silently reused from a
@@ -1030,7 +1038,7 @@ export function __resetRegistryCacheForTests(): void {
   registryCache = null
 }
 
-async function fetchAllRegistryRows(): Promise<{ rows: Array<{ row_data?: AppEntry }>; ok: boolean }> {
+async function fetchAllRegistryRows(): Promise<{ rows: RegistryRow[]; ok: boolean }> {
   const now = Date.now()
   if (registryCache && now - registryCache.at < REGISTRY_CACHE_MS) {
     return registryCache.promise
@@ -1055,8 +1063,8 @@ async function fetchAllRegistryRows(): Promise<{ rows: Array<{ row_data?: AppEnt
   return promise
 }
 
-async function fetchAllRegistryRowsUncached(): Promise<{ rows: Array<{ row_data?: AppEntry }>; ok: boolean }> {
-  const all: Array<{ row_data?: AppEntry }> = []
+async function fetchAllRegistryRowsUncached(): Promise<{ rows: RegistryRow[]; ok: boolean }> {
+  const all: RegistryRow[] = []
   for (let page = 0; page < MAX_REGISTRY_PAGES; page++) {
     const skip = page * REGISTRY_PAGE_SIZE
     const res = await fetch(`${rowsUrl()}?limit=${REGISTRY_PAGE_SIZE}&skip=${skip}`, {
@@ -1073,6 +1081,43 @@ async function fetchAllRegistryRowsUncached(): Promise<{ rows: Array<{ row_data?
     if (!hasMore || rows.length < REGISTRY_PAGE_SIZE) break
   }
   return { rows: all, ok: true }
+}
+
+/**
+ * Picks the one TRUE latest row per slug from a raw registry fetch.
+ *
+ * Every setApp* helper (setAppTrack, setAppPlan, setAppDomain, ...) updates a
+ * company by spreading `...existing` into a fresh `registerApp()` call, which
+ * deliberately preserves the ORIGINAL `row_data.createdAt` (#1542 — restamping
+ * it to "now" on every edit made a company's real creation time undiscoverable).
+ * That means an update and the row it's updating share the EXACT SAME
+ * `createdAt` string, and three separate call sites in this file used to break
+ * that tie with a plain `(a.createdAt).localeCompare(b.createdAt)` sort —
+ * which resolves a tie by raw fetch-order, not true recency, so a same-
+ * millisecond update could silently lose to the very row it just replaced.
+ *
+ * Confirmed live, #2568-adjacent: `setAppTrack('castlo', 'company')` wrote a
+ * real new row, but `/build/castlo` kept 307-redirecting to `/login` as if
+ * the write never happened — `resolveAppVerified`'s tie-broken sort was
+ * still picking the OLD `track:'app'` row.
+ *
+ * `created_at` (the ZeroDB row's own server-assigned insert timestamp,
+ * unique per write — not the caller-controlled `row_data.createdAt`) is the
+ * real, reliable tiebreaker. Falls back to `row_data.createdAt` only for a
+ * row somehow missing that metadata (defensive; every live row has it).
+ */
+function pickLatestPerSlug(rows: RegistryRow[]): Map<string, AppEntry> {
+  const latest = new Map<string, { entry: AppEntry; sortKey: string }>()
+  for (const row of rows) {
+    const entry = row.row_data
+    if (!entry?.slug) continue
+    const sortKey = row.created_at || entry.createdAt || ''
+    const prev = latest.get(entry.slug)
+    if (!prev || sortKey.localeCompare(prev.sortKey) > 0) {
+      latest.set(entry.slug, { entry, sortKey })
+    }
+  }
+  return new Map(Array.from(latest, ([slug, { entry }]) => [slug, entry]))
 }
 
 /**
@@ -1094,15 +1139,10 @@ export async function listAllAppsWithStatus(): Promise<{ apps: AppEntry[]; ok: b
   try {
     const { rows, ok } = await fetchAllRegistryRows()
     if (!ok) return { apps: [], ok: false }
-    const entries: AppEntry[] = rows
-      .map((r: { row_data?: AppEntry }) => r.row_data)
-      .filter((rd: AppEntry | undefined): rd is AppEntry => !!rd?.slug && !!rd?.chatId)
-    // Collapse to the latest row per slug (latest createdAt wins).
-    const latest = new Map<string, AppEntry>()
-    for (const e of entries) {
-      const prev = latest.get(e.slug)
-      if (!prev || (e.createdAt || '').localeCompare(prev.createdAt || '') > 0) latest.set(e.slug, e)
-    }
+    const withChatId = rows.filter((r) => !!r.row_data?.slug && !!r.row_data?.chatId)
+    // Collapse to the TRUE latest row per slug — see pickLatestPerSlug's doc
+    // comment for why this can't just be a plain createdAt sort (#2568-adjacent).
+    const latest = pickLatestPerSlug(withChatId)
     // Real bug (#1106, found live): a soft-deleted company (lifecycleStatus
     // 'deleted', set by Danger Zone — see setAppLifecycle) still showed up
     // here, even though resolveAppVerified() (the single-slug read every
@@ -1153,14 +1193,10 @@ export async function listRegistryEntriesMissingChatId(): Promise<{ apps: AppEnt
   try {
     const { rows, ok } = await fetchAllRegistryRows()
     if (!ok) return { apps: [], ok: false }
-    const entries: AppEntry[] = rows
-      .map((r: { row_data?: AppEntry }) => r.row_data)
-      .filter((rd: AppEntry | undefined): rd is AppEntry => !!rd?.slug)
-    const latest = new Map<string, AppEntry>()
-    for (const e of entries) {
-      const prev = latest.get(e.slug)
-      if (!prev || (e.createdAt || '').localeCompare(prev.createdAt || '') > 0) latest.set(e.slug, e)
-    }
+    const withSlug = rows.filter((r) => !!r.row_data?.slug)
+    // See pickLatestPerSlug's doc comment — a plain createdAt sort loses ties
+    // to a setApp* update sharing its target row's exact createdAt (#2568-adjacent).
+    const latest = pickLatestPerSlug(withSlug)
     const live = Array.from(latest.values())
       .filter((e) => (e.lifecycleStatus || 'active') !== 'deleted')
       .filter((e) => !e.chatId)
@@ -1839,12 +1875,14 @@ export async function resolveAppVerified(slug: string): Promise<{ entry: AppEntr
     // doc comment above listAllAppsWithStatus().
     const { rows, ok } = await fetchAllRegistryRows()
     if (!ok) return { entry: null, verified: false }
-    const matches = rows
-      .map((r: { row_data?: AppEntry }) => r.row_data)
-      .filter((rd: AppEntry | undefined): rd is AppEntry => rd?.slug === slug && !!rd?.chatId)
+    const matches = rows.filter((r) => r.row_data?.slug === slug && !!r.row_data?.chatId)
     if (!matches.length) return { entry: null, verified: true }
-    matches.sort((a: AppEntry, b: AppEntry) => (b.createdAt || '').localeCompare(a.createdAt || ''))
-    const latest = matches[0]
+    // See pickLatestPerSlug's doc comment — a plain row_data.createdAt sort
+    // loses ties to a setApp* update sharing its target row's exact
+    // createdAt (confirmed live: setAppTrack('castlo', 'company') wrote a
+    // real new row that this exact sort kept losing to the row it replaced,
+    // #2568-adjacent).
+    const latest = pickLatestPerSlug(matches).get(slug)!
     // A soft-deleted company (#57 Danger Zone) is treated as gone — the /build/{slug}
     // route then 404s honestly instead of serving a deleted app.
     if (latest.lifecycleStatus === 'deleted') return { entry: null, verified: true }
