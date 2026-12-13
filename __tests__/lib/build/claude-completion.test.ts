@@ -322,55 +322,6 @@ describe('isBedrockRateLimited', () => {
   })
 })
 
-describe('getFallbackCompletion', () => {
-  beforeEach(() => {
-    vi.resetModules()
-    clearBedrockEnv()
-    clearAnthropicEnv()
-  })
-
-  it('returns null when the primary is already anthropic (nothing left to fall back to)', async () => {
-    const mod = await import('@/lib/build/claude-completion')
-    const result = mod.getFallbackCompletion({
-      client: {},
-      provider: 'anthropic',
-      model: 'claude-sonnet-4-5-20250929',
-      label: 'x',
-    })
-    expect(result).toBeNull()
-  })
-
-  it('returns null when primary is bedrock but no direct Anthropic key is configured', async () => {
-    const mod = await import('@/lib/build/claude-completion')
-    const result = mod.getFallbackCompletion({
-      client: {},
-      provider: 'bedrock',
-      model: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
-      label: 'x',
-    })
-    expect(result).toBeNull()
-  })
-
-  it('returns a real anthropic client when primary is bedrock and ANTHROPIC_API_KEY is configured', async () => {
-    process.env.ANTHROPIC_API_KEY = 'sk-ant-test1234'
-    vi.mock('@anthropic-ai/sdk', () => ({
-      default: class FakeAnthropic {
-        constructor(public opts: any) {}
-        messages = { create: vi.fn() }
-      },
-    }))
-    const mod = await import('@/lib/build/claude-completion')
-    const result = mod.getFallbackCompletion({
-      client: {},
-      provider: 'bedrock',
-      model: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
-      label: 'x',
-    })
-    expect(result).not.toBeNull()
-    expect(result!.provider).toBe('anthropic')
-    expect(result!.client).toBeDefined()
-  })
-})
 
 // ── BedrockClient.messages.create — shape validation ────────────────────────
 

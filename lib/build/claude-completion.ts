@@ -79,19 +79,6 @@ export function isBedrockRateLimited(error: unknown): boolean {
   return /HTTP 429/.test(message) || /too many tokens per day/i.test(message)
 }
 
-/**
- * A second Claude completion client on a DIFFERENT provider than `primary`,
- * for retrying a Bedrock-quota-exhausted call against an account that isn't
- * sharing the same exhausted daily quota. Returns null when `primary` isn't
- * Bedrock, or no direct Anthropic key is configured (nothing to fall back
- * to) — callers should keep the original failure in that case.
- */
-export function getFallbackCompletion(primary: ClaudeCompletion): ClaudeCompletion | null {
-  if (primary.provider !== 'bedrock') return null
-  const direct = anthropicDirect()
-  if (!direct) return null
-  return { client: direct.client, provider: 'anthropic', model: direct.model, label: 'Claude Sonnet 4.5' }
-}
 
 // Real bug (customer-reported, 2026-09-09, Pathlo/DocumentsPanel): "Generate
 // Product Roadmap" showed "Generating…" and then nothing ever happened — no
