@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest'
-import { classifyFreshSampleCompany, isConfirmedBroken } from '@/lib/build/fresh-sample-classifier'
+import {
+  classifyFreshSampleCompany,
+  isConfirmedBroken,
+  shouldEscalateInconclusiveRetry,
+  RETRY_ESCALATION_STALE_THRESHOLD_MS,
+} from '@/lib/build/fresh-sample-classifier'
 
 /**
  * #2331 — the core regression this module exists to prevent: a bare
@@ -60,5 +65,43 @@ describe('classifyFreshSampleCompany', () => {
     )
     expect(['clean', 'self_healed']).toContain(result.verdict)
     expect(result.isSingleFileFlow).toBe(false)
+  })
+})
+
+/**
+ * #2494 — an `inconclusive` single-file verdict is often just the
+ * "Preparing your preview…" polling shell, which `app/api/preview/[id]/
+ * route.ts` resolves purely by a client-supplied `_r` retry count, not
+ * wall-clock time. These tests cover the gate that decides when it's safe
+ * to re-check past that cutoff without false-positiving a company that's
+ * still genuinely (and recently) generating.
+ */
+describe('shouldEscalateInconclusiveRetry', () => {
+  const NOW = new Date('2026-12-14T00:00:00Z').getTime()
+  const OLD_CREATED_AT = new Date(NOW - RETRY_ESCALATION_STALE_THRESHOLD_MS - 1000).toISOString()
+  const FRESH_CREATED_AT = new Date(NOW - 5000).toISOString()
+
+  it('escalates an inconclusive single-file verdict on an old-enough entry', () => {
+    expect(shouldEscalateInconclusiveRetry('inconclusive', true, OLD_CREATED_AT, NOW)).toBe(true)
+  })
+
+  it('does not escalate a fresh entry — it may still be genuinely generating', () => {
+    expect(shouldEscalateInconclusiveRetry('inconclusive', true, FRESH_CREATED_AT, NOW)).toBe(false)
+  })
+
+  it('does not escalate a non-inconclusive verdict', () => {
+    expect(shouldEscalateInconclusiveRetry('likely_healthy_single_file', true, OLD_CREATED_AT, NOW)).toBe(false)
+  })
+
+  it('does not escalate the multi-file flow (no `_r` retry mechanism applies there)', () => {
+    expect(shouldEscalateInconclusiveRetry('inconclusive', false, OLD_CREATED_AT, NOW)).toBe(false)
+  })
+
+  it('does not escalate when createdAt is missing', () => {
+    expect(shouldEscalateInconclusiveRetry('inconclusive', true, undefined, NOW)).toBe(false)
+  })
+
+  it('does not escalate when createdAt is unparseable', () => {
+    expect(shouldEscalateInconclusiveRetry('inconclusive', true, 'not-a-date', NOW)).toBe(false)
   })
 })

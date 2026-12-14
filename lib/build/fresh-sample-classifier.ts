@@ -88,3 +88,37 @@ export function classifyFreshSampleCompany(
 export function isConfirmedBroken(verdict: FreshSampleVerdict): boolean {
   return verdict === 'confirmed_broken' || verdict === 'confirmed_broken_single_file'
 }
+
+/**
+ * How long, in ms, a showcase entry's `createdAt` must predate "now" before
+ * an `inconclusive` single-file verdict on it is worth re-checking past the
+ * preview route's retry cutoff. Comfortably above the ~60s
+ * (`MAX_RETRIES=20` × 3s) a real client's own polling loop needs to resolve
+ * a genuinely still-generating company, so escalating never misfires on one.
+ */
+export const RETRY_ESCALATION_STALE_THRESHOLD_MS = 10 * 60 * 1000
+
+/**
+ * True when an `inconclusive` single-file-path verdict is worth re-fetching
+ * `GET /api/preview/{chatId}` with `?_r=` past the route's own retry cutoff
+ * (`MAX_RETRIES=20`, `app/api/preview/[id]/route.ts`) to resolve the
+ * "Preparing your preview…" polling-shell ambiguity (#2494): that route
+ * decides broken-vs-not purely from the client-supplied `_r` count, not
+ * wall-clock time, so a single `_r=0` fetch can't tell "still generating,
+ * will resolve" apart from "permanently stuck, never will." Gated on
+ * `createdAt` being old enough that this can't legitimately still be an
+ * in-progress generation — escalating on a fresh company would force a
+ * false "confirmed broken" on one that would have resolved within the real
+ * client polling window.
+ */
+export function shouldEscalateInconclusiveRetry(
+  verdict: FreshSampleVerdict,
+  isSingleFileFlow: boolean,
+  createdAt: string | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (verdict !== 'inconclusive' || !isSingleFileFlow || !createdAt) return false
+  const createdMs = new Date(createdAt).getTime()
+  if (Number.isNaN(createdMs)) return false
+  return nowMs - createdMs > RETRY_ESCALATION_STALE_THRESHOLD_MS
+}
