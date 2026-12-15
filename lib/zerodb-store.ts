@@ -491,9 +491,26 @@ export async function listGenerations(limit = 1000): Promise<any[]> {
 /**
  * Remove a generation from the public showcase (#2295/#2296/#2297/#2298/etc. —
  * confirmed-broken companies cluttering the public gallery). Sets
- * `is_showcase: false` on the row by `chat_id` rather than deleting or
+ * `is_showcase: false` on the row(s) by `chat_id` rather than deleting or
  * regenerating it — listGenerations()'s own filter already excludes
  * `is_showcase === false`, so this takes effect as soon as the cache clears.
+ *
+ * #2402-recurrence (2026-12-13): saveGeneration() always APPENDS a new row
+ * per turn for a given chat_id (documented at length above loadGeneration's
+ * own query) — a chat_id with more than one saved turn (a regenerate, an
+ * edit, a retry) has MULTIPLE rows sharing it. This function used to fetch
+ * the row window and `.find()` the FIRST match, flip `is_showcase` on only
+ * that ONE row, and stop. `issue761-verify-1789436972572-Zx--3q` — one of
+ * #2402's own named/corroborated repros, supposedly remediated by that
+ * issue's closing cleanup — was confirmed STILL live in `/api/showcase`
+ * (`hasCode: true`) and still permanently "Preview Unavailable" a day after
+ * that cleanup ran: the one row `.find()` happened to hit (no ordering
+ * guarantee on this table, same caveat `loadGeneration`/`listGenerations`
+ * already document) got hidden, while another, still-`is_showcase`-
+ * true/undefined row for the SAME chat_id remained — and
+ * `combineAndDedupeShowcase` only needs ONE visible row per chat_id to keep
+ * surfacing it. Now updates EVERY row for the chat_id, not just the first,
+ * and only reports success once all of them are confirmed hidden.
  *
  * None of the confirmed-broken companies found during this cleanup were
  * claimed/paying customers (checked against builder_app_registry's plan/
@@ -511,19 +528,30 @@ export async function hideFromShowcase(chatId: string): Promise<boolean> {
       undefined,
       { timeoutMs: 25_000, retries: 1 },
     )
-    const row = (result?.data || []).find((r: any) => r?.row_data?.chat_id === id)
-    if (!row?.row_id) {
+    const rows = (result?.data || []).filter((r: any) => r?.row_data?.chat_id === id && r?.row_id)
+    if (rows.length === 0) {
       console.warn(`[ZeroDB] hideFromShowcase: no generation row found for chat_id ${id}`)
       return false
     }
-    const updated = await zerodbRequest(
-      'PUT',
-      `/v1/projects/${PROJECT_ID}/database/tables/${TABLE_NAME}/rows/${row.row_id}`,
-      { row_data: { ...row.row_data, is_showcase: false } },
-      { retries: 1 },
+    const results = await Promise.all(
+      rows.map((row: any) =>
+        zerodbRequest(
+          'PUT',
+          `/v1/projects/${PROJECT_ID}/database/tables/${TABLE_NAME}/rows/${row.row_id}`,
+          { row_data: { ...row.row_data, is_showcase: false } },
+          { retries: 1 },
+        ),
+      ),
     )
-    if (updated) genCache.clear()
-    return !!updated
+    const allUpdated = results.every(Boolean)
+    if (allUpdated) {
+      genCache.clear()
+    } else {
+      console.warn(
+        `[ZeroDB] hideFromShowcase: only ${results.filter(Boolean).length}/${rows.length} row(s) updated for chat_id ${id} — it may still be visible in the showcase`,
+      )
+    }
+    return allUpdated
   } catch (e) {
     console.warn('[ZeroDB] hideFromShowcase failed:', (e as Error)?.name || e)
     return false
