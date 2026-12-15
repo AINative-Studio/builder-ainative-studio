@@ -575,7 +575,7 @@ async function loadShowcase(opts: {
   existingTasksBySlug?: Record<string, { stage: string; title: string }[]>
   createTaskFails?: boolean
 }) {
-  const listGenerations = vi.fn(async () => opts.rows)
+  const listAllGenerations = vi.fn(async () => opts.rows)
   const resolveAppVerified = vi.fn(async (slug: string) => {
     const r = (opts.registryEntries || {})[slug]
     return r || { entry: null, verified: true }
@@ -596,7 +596,7 @@ async function loadShowcase(opts: {
   const openIssueForNewTask = vi.fn(async (_scopeKey: string, _gitOrg: unknown, _slug: string, task: unknown) => task)
 
   vi.doMock('@/lib/build/app-registry', () => ({ listAllAppsWithStatus: vi.fn(), resolveAppVerified }))
-  vi.doMock('@/lib/zerodb-store', () => ({ loadGeneration, listGenerations }))
+  vi.doMock('@/lib/zerodb-store', () => ({ loadGeneration, listAllGenerations }))
   vi.doMock('@/lib/build/task-store', () => ({ createTask, listTasksForCompany }))
   vi.doMock('@/lib/build/task-resolver', () => ({ openIssueForNewTask }))
   vi.doMock('@/lib/build/chat-store', () => ({ chatScopeKey }))
@@ -604,7 +604,7 @@ async function loadShowcase(opts: {
   const mod = await import('@/lib/build/completeness-backfill')
   return {
     ...mod,
-    listGenerations,
+    listAllGenerations,
     resolveAppVerified,
     loadGeneration,
     createTask,

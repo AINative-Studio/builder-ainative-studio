@@ -515,7 +515,7 @@ describe('runObedienceBackfillSweep — idempotency and failure handling', () =>
  * iterates the app REGISTRY — so a real obedience-gate gap on one of these
  * pages has no remediation path, ever, no matter how many sweeps run.
  * `runShowcaseObedienceBackfillSweep` closes that gap by walking the SAME
- * `listGenerations()` rows and the SAME eligibility/slug-synthesis
+ * `listAllGenerations()` rows and the SAME eligibility/slug-synthesis
  * `/showcase` itself uses, skipping anything that already resolves to a real
  * registry entry (that's the OTHER sweep's job).
  */
@@ -534,7 +534,7 @@ async function loadShowcase(opts: {
   existingTasksBySlug?: Record<string, { stage: string; title: string }[]>
   createTaskFails?: boolean
 }) {
-  const listGenerations = vi.fn(async () => opts.rows)
+  const listAllGenerations = vi.fn(async () => opts.rows)
   const resolveAppVerified = vi.fn(async (slug: string) => {
     const r = (opts.registryEntries || {})[slug]
     return r || { entry: null, verified: true }
@@ -555,7 +555,7 @@ async function loadShowcase(opts: {
   const openIssueForNewTask = vi.fn(async (_scopeKey: string, _gitOrg: unknown, _slug: string, task: unknown) => task)
 
   vi.doMock('@/lib/build/app-registry', () => ({ listAllAppsWithStatus: vi.fn(), resolveAppVerified }))
-  vi.doMock('@/lib/zerodb-store', () => ({ loadGeneration, listGenerations }))
+  vi.doMock('@/lib/zerodb-store', () => ({ loadGeneration, listAllGenerations }))
   vi.doMock('@/lib/build/task-store', () => ({ createTask, listTasksForCompany }))
   vi.doMock('@/lib/build/task-resolver', () => ({ openIssueForNewTask }))
   vi.doMock('@/lib/build/chat-store', () => ({ chatScopeKey }))
@@ -563,7 +563,7 @@ async function loadShowcase(opts: {
   const mod = await import('@/lib/build/obedience-backfill')
   return {
     ...mod,
-    listGenerations,
+    listAllGenerations,
     resolveAppVerified,
     loadGeneration,
     createTask,
