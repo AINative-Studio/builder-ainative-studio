@@ -28,7 +28,10 @@
 
 export {}
 
-import { classifyFreshSampleCompany } from '../lib/build/fresh-sample-classifier'
+import { classifyFreshSampleCompany, shouldEscalateInconclusiveRetry } from '../lib/build/fresh-sample-classifier'
+
+// Matches app/api/preview/[id]/route.ts's MAX_RETRIES=20 cutoff, safely past it.
+const RETRY_EXHAUSTED_QUERY_PARAM = 25
 
 const BASE_URL = process.env.BUILDER_BASE_URL || 'https://builder.ainative.studio'
 const FETCH_TIMEOUT_MS = 15000
@@ -91,9 +94,10 @@ async function fetchGenerationFiles(
   return { present: data.files != null, files: data.files }
 }
 
-async function fetchPreviewHtml(chatId: string): Promise<string | undefined> {
+async function fetchPreviewHtml(chatId: string, forceRetryExhausted = false): Promise<string | undefined> {
   try {
-    const res = await fetch(`${BASE_URL}/api/preview/${chatId}`, {
+    const qs = forceRetryExhausted ? `?_r=${RETRY_EXHAUSTED_QUERY_PARAM}` : ''
+    const res = await fetch(`${BASE_URL}/api/preview/${chatId}${qs}`, {
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     })
     const body = await res.text()
@@ -129,7 +133,22 @@ async function main() {
       // there's no files map to validate. This is the one branch #2330's
       // methodology skipped; skipping it here is the bug this script fixes.
       const previewHtml = present ? undefined : await fetchPreviewHtml(entry.chatId)
-      const result = classifyFreshSampleCompany(present, files, previewHtml)
+      let result = classifyFreshSampleCompany(present, files, previewHtml)
+      let escalated = false
+
+      // #2494: an `inconclusive` single-file verdict on an old-enough entry is
+      // usually just the "Preparing your preview…" polling shell, which a real
+      // client's own retry loop would have already pushed past MAX_RETRIES.
+      // Re-check past that cutoff so this doesn't silently hide a real
+      // confirmed_broken_single_file behind "inconclusive" every run.
+      if (shouldEscalateInconclusiveRetry(result.verdict, result.isSingleFileFlow, entry.createdAt)) {
+        const escalatedHtml = await fetchPreviewHtml(entry.chatId, true)
+        const escalatedResult = classifyFreshSampleCompany(present, files, escalatedHtml)
+        if (escalatedResult.verdict !== 'inconclusive') {
+          result = escalatedResult
+          escalated = true
+        }
+      }
 
       switch (result.verdict) {
         case 'clean':
@@ -146,11 +165,17 @@ async function main() {
           break
         case 'confirmed_broken_single_file':
           confirmedBroken++
-          console.log(`${prefix} CONFIRMED BROKEN (single-file) — real server-side pre-validation failure page served`)
+          console.log(
+            `${prefix} CONFIRMED BROKEN (single-file) — real server-side pre-validation failure page served` +
+              (escalated ? ' [resolved via _r retry-escalation past MAX_RETRIES, #2494]' : ''),
+          )
           break
         case 'likely_healthy_single_file':
           likelyHealthySingleFile++
-          console.log(`${prefix} likely healthy (single-file, real bundle served, no reliable failure signal)`)
+          console.log(
+            `${prefix} likely healthy (single-file, real bundle served, no reliable failure signal)` +
+              (escalated ? ' [resolved via _r retry-escalation past MAX_RETRIES, #2494]' : ''),
+          )
           break
         case 'inconclusive':
           inconclusive++
