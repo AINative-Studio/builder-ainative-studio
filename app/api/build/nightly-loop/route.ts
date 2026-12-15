@@ -64,6 +64,7 @@ import { buildDailyReport, dailyReportTitle } from '@/lib/build/document-prompts
 import { runMediaRoutines } from '@/lib/build/media-routine'
 import { createTask, listTasks, updateTask, stageFromSwarmStatus } from '@/lib/build/task-store'
 import { runTaskResolutions } from '@/lib/build/task-resolution-loop'
+import { runObedienceBackfillSweep } from '@/lib/build/obedience-backfill'
 import { openIssueForNewTask } from '@/lib/build/task-resolver'
 import { resolveApp } from '@/lib/build/app-registry'
 import { runNightlyCommsOutreach } from '@/lib/build/comms-policy'
@@ -332,6 +333,38 @@ export async function GET(request: NextRequest) {
       })
     }
 
+    // Recurring obedience-gate backfill (closes the #2238/#1954/#2192-class
+    // gap: checkObedience() only ever ran at chat-generation time, #1140's
+    // chat-ws createTask() call included — so a company whose last chat turn
+    // predates that fix, or that simply hasn't had a new turn since a real
+    // compliance gap appeared (a waitlist/visitor-tracking form that silently
+    // drops every real signup), sat with the gap live and untracked
+    // indefinitely. lib/build/obedience-backfill.ts already has a safe,
+    // idempotent, capped sweep for this (MAX_TASKS_FILED_PER_RUN) — it was
+    // only ever invoked by hand via scripts/backfill-obedience-gate-tasks.ts.
+    // Scoped to THIS shard's own batch, so the existing 4 staggered daily
+    // shards keep covering the whole enrolled registry once a day, same
+    // cadence as everything else in this route. Best-effort: a failure here
+    // must never fail the rest of the nightly loop (same posture as the
+    // comms/media/report steps inside runForCompany()).
+    let obedienceBackfill: { checked: number; gapsFound: number; tasksFiled: number; failed: number } = {
+      checked: 0, gapsFound: 0, tasksFiled: 0, failed: 0,
+    }
+    try {
+      const sweep = await runObedienceBackfillSweep({
+        dryRun: false,
+        onlySlugs: batch.map((e) => e.companyId),
+      })
+      obedienceBackfill = {
+        checked: sweep.checked, gapsFound: sweep.gapsFound, tasksFiled: sweep.tasksFiled, failed: sweep.failed,
+      }
+      if (sweep.tasksFiled > 0) {
+        logger.warn('Nightly loop: obedience-gate backfill filed new compliance-gap tasks', obedienceBackfill)
+      }
+    } catch (err) {
+      logger.warn('Nightly loop: obedience-gate backfill sweep failed', { err: (err as Error)?.message })
+    }
+
     // #1130: give this aggregate a persisted home, not just the log line
     // above and the HTTP response below — neither reachable once Railway cron
     // (not a GitHub Actions matrix) is what's calling this route.
@@ -377,6 +410,7 @@ export async function GET(request: NextRequest) {
       tasksDeferred,
       commsSent,
       stalledCompanies,
+      obedienceBackfill,
       results,
     })
   } catch (error) {
