@@ -13,7 +13,7 @@ import { isPaidTier, normalizeTier } from '@/lib/ainative/plan'
 // #2126 follow-up (resolveShowcaseOnlyBySlug) — same filters app/api/showcase/
 // route.ts applies, imported rather than re-implemented so a slug only ever
 // resolves here to exactly what's already publicly listed on /showcase.
-import { listGenerations } from '@/lib/zerodb-store'
+import { listAllGenerations } from '@/lib/zerodb-store'
 import { isQualityApp } from '@/lib/showcase-quality'
 import { generateSlug, extractShowcaseTitle } from '@/lib/showcase-data'
 import { looksLikeUnsubstitutedPlaceholder } from '@/lib/build/placeholder-guard'
@@ -1942,7 +1942,7 @@ export async function resolveAppVerified(slug: string): Promise<{ entry: AppEntr
 export async function resolveShowcaseOnlyBySlug(slug: string): Promise<{ chatId: string; name: string; idea: string } | null> {
   if (!slug) return null
   try {
-    const rows = await listGenerations(1000)
+    const rows = await listAllGenerations()
     for (const r of rows) {
       if (r?.is_showcase !== true && r?.is_showcase !== undefined) continue
       if (!isQualityApp(r.generated_code || '', r.chat_id)) continue

@@ -442,8 +442,10 @@ const genCache = new Map<number, GenCacheEntry>()
 // of rows. Live impact confirmed: /api/showcase's gallery dropped from ~163
 // entries to 11. Reverting to 1000 (the real, confirmed-correct ceiling) to
 // stop the active breakage. This does NOT re-fix #2188's original concern
-// (rows past 1000 are still invisible as the table grows) — that needs real
-// pagination (multiple requests with an offset/cursor), tracked separately.
+// (rows past 1000 are still invisible as the table grows) — see
+// `listAllGenerations()` below, which closes that gap with real `skip`-based
+// pagination for the callers that actually need the whole table rather than
+// a bounded page.
 export async function listGenerations(limit = 1000): Promise<any[]> {
   const cached = genCache.get(limit)
   const now = Date.now()
@@ -482,6 +484,89 @@ export async function listGenerations(limit = 1000): Promise<any[]> {
     console.warn('[ZeroDB] List generations failed:', (e as Error)?.name || e)
     if (cached) {
       console.warn('[ZeroDB] Serving stale cached generations after error')
+      return cached.rows
+    }
+    return []
+  }
+}
+
+// #2188's real fix: the `generations` table is append-only, has no server-side
+// order-by, and `rows?limit=N` is a flat, un-cursored window into however the
+// server happens to return rows — NOT guaranteed to be the newest N. A single
+// capped fetch (whether limit is 1000 or 5000) can therefore miss real rows —
+// including brand-new ones — once the table outgrows one page. Pages through
+// with `skip`, the same `?limit=N&skip=page*N` convention already proven
+// against this same rows API on sibling tables (lib/build/app-registry.ts's
+// `fetchAllRegistryRowsUncached()`, lib/build/loop-enrollment.ts's
+// `fetchAllRows()`). Capped at MAX_GENERATIONS_PAGES so a pathological table
+// size still can't make a sweep run indefinitely.
+//
+// Only for callers that actually want the WHOLE table (the showcase gallery,
+// the unregistered-company `/build/{slug}` fallback, and the two backfill
+// sweeps) — `listGenerations(limit)` above is untouched and keeps its single-
+// page behavior for callers like `app/api/chats/route.ts` that explicitly
+// want a small, bounded page (`limit: 50`), not a full-table scan.
+const GENERATIONS_PAGE_SIZE = 1000
+const MAX_GENERATIONS_PAGES = 50
+const allGenCache = new Map<string, GenCacheEntry>()
+const ALL_GEN_CACHE_KEY = 'all'
+
+async function fetchAllGenerationRowsUncached(): Promise<{ rows: any[]; ok: boolean }> {
+  const all: any[] = []
+  for (let page = 0; page < MAX_GENERATIONS_PAGES; page++) {
+    const skip = page * GENERATIONS_PAGE_SIZE
+    const result = await zerodbRequest(
+      'GET',
+      `/v1/projects/${PROJECT_ID}/database/tables/${TABLE_NAME}/rows?limit=${GENERATIONS_PAGE_SIZE}&skip=${skip}`,
+      undefined,
+      { timeoutMs: 25_000, retries: 1 },
+    )
+    if (result === null) {
+      // zerodbRequest already retried transient failures. On page 0 this
+      // matches listGenerations()'s own long-standing posture (a failed GET
+      // reads as "no rows", not an error). On a LATER page it's a real
+      // failure mid-scan, so report ok:false — not a silently-partial table —
+      // so listAllGenerations() prefers its cache over serving a truncated
+      // read as if it were the whole table.
+      return { rows: all, ok: page === 0 }
+    }
+    const rows = (result?.data || []) as any[]
+    all.push(...rows)
+    if (rows.length < GENERATIONS_PAGE_SIZE) break
+  }
+  return { rows: all, ok: true }
+}
+
+/**
+ * Same filtering/caching/stale-on-failure resilience as `listGenerations()`,
+ * but reads the ENTIRE table (bounded by MAX_GENERATIONS_PAGES) instead of a
+ * single page — see the pagination comment above. Use this wherever the
+ * caller's intent is "every showcase-eligible generation," not "a page of
+ * them."
+ */
+export async function listAllGenerations(): Promise<any[]> {
+  const cached = allGenCache.get(ALL_GEN_CACHE_KEY)
+  const now = Date.now()
+  if (cached && now - cached.fetchedAt < CACHE_TTL_MS) {
+    return cached.rows
+  }
+
+  try {
+    const { rows: rawRows, ok } = await fetchAllGenerationRowsUncached()
+    const rows = rawRows.map((r: any) => r.row_data || r).filter((rd: any) => rd?.is_showcase !== false)
+    if (ok && rows.length > 0) {
+      allGenCache.set(ALL_GEN_CACHE_KEY, { rows, fetchedAt: now })
+      return rows
+    }
+    if (cached) {
+      console.warn('[ZeroDB] List all generations empty/incomplete; serving cached rows')
+      return cached.rows
+    }
+    return ok ? rows : []
+  } catch (e) {
+    console.warn('[ZeroDB] List all generations failed:', (e as Error)?.name || e)
+    if (cached) {
+      console.warn('[ZeroDB] Serving stale cached all-generations after error')
       return cached.rows
     }
     return []

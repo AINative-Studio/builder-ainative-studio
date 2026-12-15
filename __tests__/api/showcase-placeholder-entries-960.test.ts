@@ -18,10 +18,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
  */
 
 const h = vi.hoisted(() => ({
-  listGenerations: vi.fn(async (): Promise<any[]> => []),
+  listAllGenerations: vi.fn(async (): Promise<any[]> => []),
 }))
 
-vi.mock('@/lib/zerodb-store', () => ({ listGenerations: h.listGenerations }))
+vi.mock('@/lib/zerodb-store', () => ({ listAllGenerations: h.listAllGenerations }))
 vi.mock('@/lib/showcase-store', () => ({
   getDynamicShowcase: () => [],
   addToShowcase: vi.fn(),
@@ -60,10 +60,10 @@ function row(overrides: Record<string, any> = {}) {
 }
 
 describe('GET /api/showcase — excludes unsubstituted-placeholder entries (builder#960)', () => {
-  beforeEach(() => { h.listGenerations.mockReset() })
+  beforeEach(() => { h.listAllGenerations.mockReset() })
 
   it('excludes the real live company-app row (chat_id x6wOHR9rN8UDxcUyTXElZ, title "{slug}`")', async () => {
-    h.listGenerations.mockResolvedValue([
+    h.listAllGenerations.mockResolvedValue([
       row({ chat_id: 'x6wOHR9rN8UDxcUyTXElZ', prompt: LANDING_PROMPT }),
     ])
     const res = await GET(req())
@@ -75,7 +75,7 @@ describe('GET /api/showcase — excludes unsubstituted-placeholder entries (buil
   })
 
   it('excludes the real live company-product row (chat_id 7W6siLoHGM8O4rsusuIQt, title "{slug}`")', async () => {
-    h.listGenerations.mockResolvedValue([
+    h.listAllGenerations.mockResolvedValue([
       row({ chat_id: '7W6siLoHGM8O4rsusuIQt', prompt: PRODUCT_PROMPT }),
     ])
     const res = await GET(req())
@@ -85,7 +85,7 @@ describe('GET /api/showcase — excludes unsubstituted-placeholder entries (buil
   })
 
   it('excludes them even though both pass is_showcase AND isQualityApp (the pre-existing gates could never catch these)', async () => {
-    h.listGenerations.mockResolvedValue([
+    h.listAllGenerations.mockResolvedValue([
       row({ chat_id: 'x6wOHR9rN8UDxcUyTXElZ', prompt: LANDING_PROMPT, is_showcase: true }),
       row({ chat_id: '7W6siLoHGM8O4rsusuIQt', prompt: PRODUCT_PROMPT, is_showcase: true }),
     ])
@@ -96,14 +96,14 @@ describe('GET /api/showcase — excludes unsubstituted-placeholder entries (buil
   })
 
   it('excludes a stored title that is a placeholder, not only a derived one', async () => {
-    h.listGenerations.mockResolvedValue([row({ chat_id: 'stored-title', title: '${companyName}' })])
+    h.listAllGenerations.mockResolvedValue([row({ chat_id: 'stored-title', title: '${companyName}' })])
     const res = await GET(req())
     const data = await res.json()
     expect(data.entries.some((e: any) => e.chatId === 'stored-title')).toBe(false)
   })
 
   it('still includes a real generation alongside the bad ones (the filter is not over-broad)', async () => {
-    h.listGenerations.mockResolvedValue([
+    h.listAllGenerations.mockResolvedValue([
       row({ chat_id: 'x6wOHR9rN8UDxcUyTXElZ', prompt: LANDING_PROMPT }),
       row({ chat_id: 'real-one' }), // the default habit-tracker prompt
     ])
@@ -115,7 +115,7 @@ describe('GET /api/showcase — excludes unsubstituted-placeholder entries (buil
 
   it('does not exclude a real company-app generation for a legitimately-named company', async () => {
     const goodLanding = LANDING_PROMPT.replace(/\{slug\}`/g, 'Meridian')
-    h.listGenerations.mockResolvedValue([row({ chat_id: 'meridian', prompt: goodLanding })])
+    h.listAllGenerations.mockResolvedValue([row({ chat_id: 'meridian', prompt: goodLanding })])
     const res = await GET(req())
     const data = await res.json()
     const entry = data.entries.find((e: any) => e.chatId === 'meridian')
