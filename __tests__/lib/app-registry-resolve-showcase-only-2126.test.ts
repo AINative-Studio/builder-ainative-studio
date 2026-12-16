@@ -7,8 +7,8 @@ vi.hoisted(() => {
   process.env.ZERODB_PROJECT_ID = 'proj-abc'
 })
 
-const h = vi.hoisted(() => ({ listGenerations: vi.fn(), isQualityApp: vi.fn() }))
-vi.mock('@/lib/zerodb-store', () => ({ listGenerations: h.listGenerations }))
+const h = vi.hoisted(() => ({ listAllGenerations: vi.fn(), isQualityApp: vi.fn() }))
+vi.mock('@/lib/zerodb-store', () => ({ listAllGenerations: h.listAllGenerations }))
 vi.mock('@/lib/showcase-quality', () => ({ isQualityApp: h.isQualityApp }))
 
 import { resolveShowcaseOnlyBySlug } from '@/lib/build/app-registry'
@@ -23,13 +23,13 @@ import { resolveShowcaseOnlyBySlug } from '@/lib/build/app-registry'
  */
 describe('resolveShowcaseOnlyBySlug (#2126 follow-up)', () => {
   beforeEach(() => {
-    h.listGenerations.mockReset()
+    h.listAllGenerations.mockReset()
     h.isQualityApp.mockReset()
     h.isQualityApp.mockReturnValue(true)
   })
 
   it('resolves a slug matching a real, showcase-flagged generation', async () => {
-    h.listGenerations.mockResolvedValueOnce([
+    h.listAllGenerations.mockResolvedValueOnce([
       { chat_id: 'pHi9MhemVNRfZdDv8cV85', title: 'Quill', prompt: 'a real idea', generated_code: 'code', is_showcase: true },
     ])
     const result = await resolveShowcaseOnlyBySlug('quill-pHi9Mh')
@@ -37,7 +37,7 @@ describe('resolveShowcaseOnlyBySlug (#2126 follow-up)', () => {
   })
 
   it('treats a row with is_showcase undefined (legacy) the same as true', async () => {
-    h.listGenerations.mockResolvedValueOnce([
+    h.listAllGenerations.mockResolvedValueOnce([
       { chat_id: 'pHi9MhemVNRfZdDv8cV85', title: 'Quill', prompt: 'a real idea', generated_code: 'code' },
     ])
     const result = await resolveShowcaseOnlyBySlug('quill-pHi9Mh')
@@ -45,7 +45,7 @@ describe('resolveShowcaseOnlyBySlug (#2126 follow-up)', () => {
   })
 
   it('returns null when no row matches the slug', async () => {
-    h.listGenerations.mockResolvedValueOnce([
+    h.listAllGenerations.mockResolvedValueOnce([
       { chat_id: 'pHi9MhemVNRfZdDv8cV85', title: 'Quill', prompt: 'a real idea', generated_code: 'code', is_showcase: true },
     ])
     const result = await resolveShowcaseOnlyBySlug('never-existed')
@@ -53,7 +53,7 @@ describe('resolveShowcaseOnlyBySlug (#2126 follow-up)', () => {
   })
 
   it('excludes a row explicitly flagged is_showcase: false', async () => {
-    h.listGenerations.mockResolvedValueOnce([
+    h.listAllGenerations.mockResolvedValueOnce([
       { chat_id: 'pHi9MhemVNRfZdDv8cV85', title: 'Quill', prompt: 'a real idea', generated_code: 'code', is_showcase: false },
     ])
     const result = await resolveShowcaseOnlyBySlug('quill-pHi9Mh')
@@ -62,7 +62,7 @@ describe('resolveShowcaseOnlyBySlug (#2126 follow-up)', () => {
 
   it('excludes a row that fails the isQualityApp structural check', async () => {
     h.isQualityApp.mockReturnValue(false)
-    h.listGenerations.mockResolvedValueOnce([
+    h.listAllGenerations.mockResolvedValueOnce([
       { chat_id: 'pHi9MhemVNRfZdDv8cV85', title: 'Quill', prompt: 'a real idea', generated_code: 'code', is_showcase: true },
     ])
     const result = await resolveShowcaseOnlyBySlug('quill-pHi9Mh')
@@ -70,7 +70,7 @@ describe('resolveShowcaseOnlyBySlug (#2126 follow-up)', () => {
   })
 
   it('excludes a row whose title is an unsubstituted template placeholder (#960 class)', async () => {
-    h.listGenerations.mockResolvedValueOnce([
+    h.listAllGenerations.mockResolvedValueOnce([
       { chat_id: 'pHi9MhemVNRfZdDv8cV85', title: '{companyName}', prompt: 'a real idea', generated_code: 'code', is_showcase: true },
     ])
     const result = await resolveShowcaseOnlyBySlug('-pHi9Mh')
@@ -80,11 +80,11 @@ describe('resolveShowcaseOnlyBySlug (#2126 follow-up)', () => {
   it('returns null for an empty slug without querying ZeroDB', async () => {
     const result = await resolveShowcaseOnlyBySlug('')
     expect(result).toBeNull()
-    expect(h.listGenerations).not.toHaveBeenCalled()
+    expect(h.listAllGenerations).not.toHaveBeenCalled()
   })
 
-  it('fails closed to null when listGenerations throws', async () => {
-    h.listGenerations.mockRejectedValueOnce(new Error('ZeroDB down'))
+  it('fails closed to null when listAllGenerations throws', async () => {
+    h.listAllGenerations.mockRejectedValueOnce(new Error('ZeroDB down'))
     const result = await resolveShowcaseOnlyBySlug('quill-pHi9Mh')
     expect(result).toBeNull()
   })

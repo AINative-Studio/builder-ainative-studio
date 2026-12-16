@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server'
 import { SEED_SHOWCASE, type ShowcaseEntry, generateSlug, generateDescription, combineAndDedupeShowcase, extractShowcaseTitle, looksLikeUnsubstitutedPlaceholder } from '@/lib/showcase-data'
 import { getDynamicShowcase, addToShowcase } from '@/lib/showcase-store'
-import { listGenerations } from '@/lib/zerodb-store'
+import { listAllGenerations } from '@/lib/zerodb-store'
 // isQualityApp lives in lib/ — Next.js 15 route modules may only export HTTP
 // handlers + config, so a helper export here fails the production build.
 import { isQualityApp } from '@/lib/showcase-quality'
@@ -17,12 +17,14 @@ export async function GET(request: NextRequest) {
   const limit = Math.min(parseInt(searchParams.get('limit') || '200'), 500)
   const offset = parseInt(searchParams.get('offset') || '0')
 
-  // Load persisted entries from ZeroDB. Read a large window (not just the most
-  // recent 100) so older quality apps keep surfacing as the gallery grows —
-  // listGenerations caches the result, so the bigger read is paid once.
+  // Load persisted entries from ZeroDB. Read the WHOLE table (#2188 — a
+  // single capped page can silently miss rows, including brand-new ones,
+  // once the table outgrows one page) so older AND newer quality apps keep
+  // surfacing as the gallery grows — listAllGenerations caches the result,
+  // so the full-table read is paid once per TTL window, not per request.
   let zerodbEntries: ShowcaseEntry[] = []
   try {
-    const rows = await listGenerations(1000)
+    const rows = await listAllGenerations()
     zerodbEntries = rows
       // Real gap fixed 2026-09-10: `is_showcase` is already computed
       // correctly at persist time (generation-persist.ts's persistGeneration:

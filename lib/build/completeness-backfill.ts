@@ -90,7 +90,7 @@
  */
 
 import { listAllAppsWithStatus, resolveAppVerified, type AppEntry } from '@/lib/build/app-registry'
-import { loadGeneration, listGenerations } from '@/lib/zerodb-store'
+import { loadGeneration, listAllGenerations } from '@/lib/zerodb-store'
 import {
   findMissingLocalImports,
   findUndeclaredJsxComponents,
@@ -524,14 +524,14 @@ export async function runShowcaseCompletenessBackfillSweep(
 
   let rows: any[]
   try {
-    rows = await listGenerations(1000)
+    rows = await listAllGenerations()
   } catch {
     rows = []
   }
   if (!Array.isArray(rows) || rows.length === 0) {
     console.error(
       '[completeness-backfill:showcase] ABORTED — generation list read returned nothing. ' +
-        'listGenerations() never throws and falls back to a stale cache on failure, so an ' +
+        'listAllGenerations() never throws and falls back to a stale cache on failure, so an ' +
         'empty result here cannot be told apart from a real read failure; re-run rather than ' +
         'treating this as "no showcase-eligible generations exist".',
     )
