@@ -181,10 +181,13 @@ async function callImplementation(
  *
  * One exception: a Bedrock daily-token-quota 429 (confirmed live 2026-11-16
  * on `groundwork`/`wallkind` — "Bedrock invoke failed: HTTP 429 ... Too many
- * tokens per day") fails over once to a direct-Anthropic client when one is
- * configured, since retrying the same exhausted Bedrock account can never
- * succeed — the same reasoning issue #1802/PR #1805 already applied to the
- * live-generation path, just never ported to this one.
+ * tokens per day") returns a clear "quota exhausted — task deferred" reason
+ * instead of the generic failure message, so the deferred-vs-broken
+ * distinction survives into BuildTask.output. #2574 removed the direct-
+ * Anthropic fallback this used to attempt first: #2237 confirmed live that
+ * this deployment has no working ANTHROPIC_API_KEY behind it (401, not a
+ * real recovery path), so retrying would only add a second, more confusing
+ * failure on top of the real one.
  */
 export async function implementTask(
   task: Pick<BuildTask, 'title' | 'detail'>,
