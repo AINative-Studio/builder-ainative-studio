@@ -1,0 +1,43 @@
+name: Auto-close hourly loop status logs
+
+# Some external automation (source not yet identified — see #2304-era triage,
+# Dec 2026) files a new "process(build): hourly run ..." issue roughly every
+# hour, reporting routine sweep status rather than an actionable bug. Over a
+# couple of days these buried the real issue backlog under ~60 status logs.
+#
+# This is a tripwire, not a fix: it closes each one the moment it's filed so
+# the tracker stays usable while the actual source of the hourly filing gets
+# tracked down and stopped at the root. Any REAL bug one of these logs
+# surfaces is always filed as its own separate issue (per that automation's
+# own convention) and is unaffected — this only matches the literal
+# "process(build): hourly run" title prefix.
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+
+jobs:
+  close-if-hourly-log:
+    if: "startsWith(github.event.issue.title, 'process(build): hourly run')"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Close as a routine status log
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: "Closing as a routine status log, not an actionable bug report. This is a process(build): hourly run... issue auto-filed by an external automation (source still being tracked down as of Dec 2026) that duplicates ongoing status into the issue tracker instead of just a run history; any real defect it surfaces is tracked separately under its own issue number (referenced in the body above). Auto-closed by .github/workflows/auto-close-hourly-logs.yml to keep the issue tracker focused on actual work items.",
+            })
+            await github.rest.issues.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              state: "closed",
+              state_reason: "not_planned",
+            })
