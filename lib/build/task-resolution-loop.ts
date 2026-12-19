@@ -111,6 +111,52 @@ export function hasBeenAttempted(task: Pick<BuildTask, 'createdAt' | 'updatedAt'
 }
 
 /**
+ * #2238 — how long an already-attempted (see hasBeenAttempted) task may sit
+ * untouched before this loop treats it as starved and reclaims one selection
+ * slot for it ahead of every never-attempted task, regardless of createdAt.
+ *
+ * #2291's never-attempted-first ordering fixed one starvation failure mode (a
+ * single permanently-failing HEAD task re-occupying every slot forever) but
+ * introduced its mirror image: once a task has failed/deferred even ONE time,
+ * it permanently drops behind every task filed AFTER that point — including
+ * every company's own recurring nightly seed task, which files a fresh
+ * never-attempted task on a schedule. For a free/hobbyist-tier company
+ * (MAX_TASKS_PER_COMPANY_PER_RUN = 1), that means the single per-run slot
+ * goes to the newest recurring seed task forever, and an already-attempted
+ * task — however important (a founder-facing compliance gap, say) — never
+ * gets a retry again as long as fresh tasks keep arriving, which they always
+ * do. Confirmed live on shiphive (#2238): two real compliance-gap tasks sat
+ * `updatedAt` 2026-12-10, untouched for 9+ days despite dozens of fresh tasks
+ * and nightly runs on the same company scope in that window.
+ *
+ * 24h matches this loop's own daily-cadence assumption (#908's tier ceilings
+ * are a per-run limit, but the product-visible cadence nightly-loop promises
+ * is "once a day") — a starved task gets at most one escalated retry per day,
+ * enough to guarantee forward progress without displacing fresh work on
+ * every run it isn't yet stale.
+ */
+export const STARVATION_ESCALATION_MS = 24 * 60 * 60 * 1000
+
+/**
+ * PURE — whether an already-attempted task has gone at least
+ * STARVATION_ESCALATION_MS since its last attempt with no further progress,
+ * i.e. is eligible to reclaim a selection slot ahead of never-attempted work
+ * (see STARVATION_ESCALATION_MS's doc for why this exists). A task that has
+ * never been attempted is never "starved" by this definition — it's simply
+ * due, same as always.
+ */
+export function isStarved(
+  task: Pick<BuildTask, 'createdAt' | 'updatedAt'>,
+  now: number = Date.now(),
+  thresholdMs: number = STARVATION_ESCALATION_MS,
+): boolean {
+  if (!hasBeenAttempted(task)) return false
+  const updated = Date.parse(task.updatedAt || '')
+  if (!Number.isFinite(updated)) return false
+  return now - updated > thresholdMs
+}
+
+/**
  * v1 scope: resolve at most this many `todo` tasks per company per nightly
  * run, for a company whose plan tier could not be resolved (the most
  * conservative case — see maxTasksForTier). Each resolution is a real LLM
@@ -396,7 +442,7 @@ export async function runTaskResolutions(
     // already-attempted-and-deferred ones; FIFO by createdAt still applies
     // within each bucket, so a stuck task still gets retried whenever
     // capacity is left over after every fresh task has had a turn.
-    const due = todo
+    const dueByFreshnessFirst = todo
       .filter((t) => !needsSplit(t.storyPoints))
       .sort((a, b) => {
         const aAttempted = hasBeenAttempted(a)
@@ -404,7 +450,23 @@ export async function runTaskResolutions(
         if (aAttempted !== bAttempted) return aAttempted ? 1 : -1
         return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
       })
-      .slice(0, limit)
+
+    // #2238 — #2291's bucket ordering above means an already-attempted task
+    // never wins a slot back from fresh work, even once its own gap (a
+    // Gitea-400, a pre-provisioning defer, anything) has long since become
+    // retry-worthy — see STARVATION_ESCALATION_MS's doc. Reclaim exactly one
+    // slot (the oldest-stale one, so this is bounded and deterministic) for
+    // the single most-overdue starved task, ahead of fresh work, whenever
+    // there's at least one; everything else keeps the #2291 ordering above.
+    const oldestStarved = dueByFreshnessFirst
+      .filter((t) => isStarved(t))
+      .sort((a, b) => new Date(a.updatedAt || 0).getTime() - new Date(b.updatedAt || 0).getTime())[0]
+
+    const due = (
+      oldestStarved && limit > 0
+        ? [oldestStarved, ...dueByFreshnessFirst.filter((t) => t !== oldestStarved)]
+        : dueByFreshnessFirst
+    ).slice(0, limit)
 
     for (const task of due) {
       // #2105 — if there isn't enough time left before the route's own
