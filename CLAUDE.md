@@ -29,3 +29,22 @@ gh api repos/OWNER/REPO/issues/NUMBER -X PATCH -F body=@/path/to/body.md
 
 Always spot-check the created/updated body (`--jq '.body'`) starts with real content,
 not a bare `@/...` path, before moving on.
+
+## Do not file a GitHub issue for the hourly loop's own run summary
+
+The hourly loop's end-of-run summary ("what was checked / fixed / filed / still
+needs human attention") goes in the session transcript and, when something
+needs attention, a push notification. It does **not** get filed as its own
+GitHub issue (e.g. a title starting `process(build): hourly run ...`).
+
+This was tried for a while and buried the real issue backlog under ~300
+auto-closed status-log issues before `.github/workflows/auto-close-hourly-logs.yml`
+was added as a tripwire (see #2670). #2685 already diagnosed the root cause and
+said future runs should stop — but that fix lived only in a closed issue, which a
+fresh run reading `gh issue list` (open issues) never sees, so the habit kept
+recurring (#2686 onward). Putting the instruction here, in a file every run
+loads, is the actual fix.
+
+A run that finds something genuinely new and actionable still files a real
+issue for it, with a normal (non-`process(build): hourly run`-prefixed) title,
+same as any other bug.
