@@ -58,7 +58,7 @@ async function load(opts: {
   apps: FakeApp[]
   registryOk?: boolean
   generations?: Record<string, FakeGeneration | null>
-  existingTasksBySlug?: Record<string, { stage: string; title: string }[]>
+  existingTasksBySlug?: Record<string, { stage: string; title: string; giteaIssueNumber?: number | null }[]>
   createTaskFails?: boolean
 }) {
   const listAllAppsWithStatus = vi.fn(async () => ({
@@ -269,6 +269,54 @@ describe('runMetadataBackfillSweep — idempotency and failure handling', () => 
     expect(r.results[0].disposition).toBe('already_tracked')
     expect(r.tasksFiled).toBe(0)
     expect(createTask).not.toHaveBeenCalled()
+  })
+
+  it('#2706 fix: a FAILED prior attempt that already opened a real Gitea issue is never re-filed', async () => {
+    const { checkMetadataFreshness } = await import('@/lib/build/metadata-gate')
+    const allTitles = checkMetadataFreshness(WRENCH_PROMPT, '', STALE_LAYOUT).reasons.map(
+      (reason) => `Fix generation compliance gap: ${reason}`,
+    )
+
+    const { runMetadataBackfillSweep, createTask } = await load({
+      apps: [{ slug: 'wrench', chatId: 'chat-wrench' }],
+      generations: { 'chat-wrench': { prompt: WRENCH_PROMPT, files: { '/app/layout.tsx': STALE_LAYOUT } } },
+      // Every reason's prior task ended up `failed`, but each already has a
+      // real giteaIssueNumber — before #2706's fix, `stage !== 'failed'`
+      // alone decided "tracked", so this would have re-filed (and
+      // re-opened a Gitea issue for) every reason on every sweep pass.
+      existingTasksBySlug: {
+        wrench: allTitles.map((title, i) => ({ stage: 'failed', title, giteaIssueNumber: 200 + i })),
+      },
+    })
+
+    const r = await runMetadataBackfillSweep({ dryRun: false })
+
+    expect(r.results[0].disposition).toBe('already_tracked')
+    expect(r.tasksFiled).toBe(0)
+    expect(createTask).not.toHaveBeenCalled()
+  })
+
+  it('#2706 fix: a FAILED prior attempt with no Gitea issue ever opened (giteaIssueNumber null) is still eligible to be re-filed', async () => {
+    const { runMetadataBackfillSweep, createTask } = await load({
+      apps: [{ slug: 'wrench', chatId: 'chat-wrench' }],
+      generations: { 'chat-wrench': { prompt: WRENCH_PROMPT, files: { '/app/layout.tsx': STALE_LAYOUT } } },
+      existingTasksBySlug: {
+        wrench: [
+          {
+            stage: 'failed',
+            title:
+              'Fix generation compliance gap: layout.tsx metadataBase is the literal placeholder domain "https://this.app" — the #1952 unanchored-name-scan bug signature (fixed in extractAppMetadata, never backfilled).',
+            giteaIssueNumber: null,
+          },
+        ],
+      },
+    })
+
+    const r = await runMetadataBackfillSweep({ dryRun: false })
+
+    expect(r.results[0].disposition).toBe('filed_task')
+    const filedTitles = createTask.mock.calls.map((c) => (c[1] as { title: string }).title)
+    expect(filedTitles.some((t) => t.includes('#1952'))).toBe(true)
   })
 
   it('a failed registry read is reported as registryOk:false, never as zero gaps found', async () => {

@@ -110,10 +110,21 @@ function taskTitleFor(reason: string): string {
   return `Fix generation compliance gap: ${reason}`
 }
 
-function hasOpenTaskForReason(existing: { stage: string; title: string }[], reason: string): boolean {
+function hasOpenTaskForReason(
+  existing: { stage: string; title: string; giteaIssueNumber?: number | null }[],
+  reason: string,
+): boolean {
   const title = taskTitleFor(reason)
   return existing.some(
-    (t) => t.title === title && t.stage !== 'completed' && t.stage !== 'rejected' && t.stage !== 'failed',
+    (t) =>
+      t.title === title &&
+      // `completed`/`rejected` deliberately stay re-filable (a fixed gap can
+      // regress). `failed` is different as of #2706: once a reason's failed
+      // attempt already opened a real Gitea issue, it must never get a
+      // second one — see obedience-backfill.ts's hasOpenTaskForReason() for
+      // the full note.
+      ((t.stage !== 'completed' && t.stage !== 'rejected' && t.stage !== 'failed') ||
+        (t.stage === 'failed' && t.giteaIssueNumber != null)),
   )
 }
 

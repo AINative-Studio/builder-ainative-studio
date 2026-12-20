@@ -2487,7 +2487,17 @@ OUTPUT: Generate 150-300 lines of COMPLETE, WORKING, INTERACTIVE code. Visually 
                   // idempotency shape those backfill sweeps already use.
                   const existing = await listTasks(scopeKey).catch(() => [])
                   const alreadyOpen = existing.some(
-                    (t) => t.title === title && t.stage !== 'completed' && t.stage !== 'rejected' && t.stage !== 'failed',
+                    (t) =>
+                      t.title === title &&
+                      // `completed`/`rejected` deliberately stay re-filable
+                      // (a fixed gap can regress). `failed` is different as
+                      // of #2706: once this exact reason's failed attempt
+                      // already opened a real Gitea issue, it must never
+                      // cause another one to be opened on the same company
+                      // repo — see obedience-backfill.ts's
+                      // hasOpenTaskForReason() for the full note.
+                      ((t.stage !== 'completed' && t.stage !== 'rejected' && t.stage !== 'failed') ||
+                        (t.stage === 'failed' && t.giteaIssueNumber != null)),
                   )
                   if (alreadyOpen) return null
                   return createTask(scopeKey, {

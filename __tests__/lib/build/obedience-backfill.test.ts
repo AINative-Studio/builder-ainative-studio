@@ -88,7 +88,7 @@ async function load(opts: {
   registryOk?: boolean
   generations?: Record<string, FakeGeneration | null>
   /** scope_key → existing non-terminal tasks, by slug. */
-  existingTasksBySlug?: Record<string, { stage: string; title: string }[]>
+  existingTasksBySlug?: Record<string, { stage: string; title: string; giteaIssueNumber?: number | null }[]>
   createTaskFails?: boolean
 }) {
   const listAllAppsWithStatus = vi.fn(async () => ({
@@ -266,6 +266,68 @@ describe('runObedienceBackfillSweep — filing a task for a real gap', () => {
     )
     expect(filedTitles).toContain(
       'Fix generation compliance gap: Landing/home page never fires the mandated visitor-tracking beacon (POST /api/db/visitors on mount).',
+    )
+  })
+
+  it('#2706 fix: a FAILED prior attempt that already opened a real Gitea issue is never re-filed, stopping the duplicate-issue pileup', async () => {
+    const { runObedienceBackfillSweep, createTask, openIssueForNewTask } = await load({
+      apps: [{ slug: 'groundwork', chatId: 'chat-groundwork' }],
+      generations: { 'chat-groundwork': { generatedCode: FAKE_LEAD_CAPTURE_CODE } },
+      existingTasksBySlug: {
+        // Every one of the 5 reasons already has a task that FAILED — but
+        // each one carries a real giteaIssueNumber, meaning a founder-
+        // visible Gitea issue already exists for it. Before #2706's fix,
+        // `stage !== 'failed'` alone decided "tracked", so every one of
+        // these would have looked untracked and been re-filed (and a new
+        // Gitea issue re-opened) on every ~11-day sweep pass — confirmed
+        // live on `groundwork` itself (9 duplicate issues for 3 gaps).
+        groundwork: [
+          'Email/waitlist capture form never persists the email it collects — must save via /api/db.',
+          'Landing/home page never fires the mandated visitor-tracking beacon (POST /api/db/visitors on mount).',
+          'No hidden agent action manifest (data-agent-manifest="true") — required so agents can discover available actions.',
+          'No JSON-LD structured data (<script type="application/ld+json">) — required so agents can parse what the app does.',
+          'No skip-navigation link to a real landmark — a link that does not target a real id="..." is worse than none at all.',
+        ].map((reason, i) => ({
+          stage: 'failed',
+          title: `Fix generation compliance gap: ${reason}`,
+          giteaIssueNumber: 100 + i,
+        })),
+      },
+    })
+
+    const r = await runObedienceBackfillSweep({ dryRun: false })
+
+    expect(r.results[0].disposition).toBe('already_tracked')
+    expect(r.tasksFiled).toBe(0)
+    expect(createTask).not.toHaveBeenCalled()
+    expect(openIssueForNewTask).not.toHaveBeenCalled()
+  })
+
+  it('#2706 fix: a FAILED prior attempt with NO Gitea issue ever opened (giteaIssueNumber null) is still eligible to be re-filed', async () => {
+    const { runObedienceBackfillSweep, createTask } = await load({
+      apps: [{ slug: 'beacon', chatId: 'chat-beacon', ownerEmail: 'founder@example.com' }],
+      generations: { 'chat-beacon': { generatedCode: FAKE_LEAD_CAPTURE_CODE } },
+      existingTasksBySlug: {
+        // A failed attempt whose Gitea-issue open itself never succeeded
+        // (giteaIssueNumber still null) must remain retriable — #2706's fix
+        // only blocks re-filing once a REAL issue already exists.
+        beacon: [
+          {
+            stage: 'failed',
+            title:
+              'Fix generation compliance gap: Email/waitlist capture form never persists the email it collects — must save via /api/db.',
+            giteaIssueNumber: null,
+          },
+        ],
+      },
+    })
+
+    const r = await runObedienceBackfillSweep({ dryRun: false })
+
+    expect(r.results[0].disposition).toBe('filed_task')
+    const filedTitles = createTask.mock.calls.map((c) => (c[1] as { title: string }).title)
+    expect(filedTitles).toContain(
+      'Fix generation compliance gap: Email/waitlist capture form never persists the email it collects — must save via /api/db.',
     )
   })
 
