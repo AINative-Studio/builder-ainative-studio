@@ -150,10 +150,24 @@ function taskTitleFor(reason: string): string {
   return `Fix generation compliance gap: ${reason}`
 }
 
-function hasOpenTaskForReason(existing: { stage: string; title: string }[], reason: string): boolean {
+function hasOpenTaskForReason(
+  existing: { stage: string; title: string; giteaIssueNumber?: number | null }[],
+  reason: string,
+): boolean {
   const title = taskTitleFor(reason)
   return existing.some(
-    (t) => t.title === title && t.stage !== 'completed' && t.stage !== 'rejected' && t.stage !== 'failed',
+    (t) =>
+      t.title === title &&
+      // `completed`/`rejected` deliberately stay re-filable (a fixed gap can
+      // regress). `failed` is different as of #2706: a failed attempt that
+      // already opened a real Gitea issue for this exact reason must never
+      // get a SECOND issue — that's the "9 duplicate issues for 3 gaps"
+      // pileup, not a legitimate retry. Resurrecting the underlying gap is
+      // a separate, still-open product decision; this only stops another
+      // founder-visible Gitea issue from being opened once one already
+      // exists for the reason.
+      ((t.stage !== 'completed' && t.stage !== 'rejected' && t.stage !== 'failed') ||
+        (t.stage === 'failed' && t.giteaIssueNumber != null)),
   )
 }
 

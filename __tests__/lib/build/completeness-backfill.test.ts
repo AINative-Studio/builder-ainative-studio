@@ -119,7 +119,7 @@ async function load(opts: {
   apps: FakeApp[]
   registryOk?: boolean
   generations?: Record<string, FakeGeneration | null>
-  existingTasksBySlug?: Record<string, { stage: string; title: string }[]>
+  existingTasksBySlug?: Record<string, { stage: string; title: string; giteaIssueNumber?: number | null }[]>
   createTaskFails?: boolean
 }) {
   const listAllAppsWithStatus = vi.fn(async () => ({
@@ -493,6 +493,48 @@ describe('runCompletenessBackfillSweep — idempotency and failure handling', ()
     expect(createTask).toHaveBeenCalled()
   })
 
+  it('#2706 fix: does NOT re-file when the only existing task for the same gap is `failed` but already has a real Gitea issue', async () => {
+    const { runCompletenessBackfillSweep, createTask } = await load({
+      apps: [{ slug: 'agentive', chatId: 'chat-agentive' }],
+      generations: { 'chat-agentive': { generatedCode: MISSING_IMPORT_CODE } },
+      existingTasksBySlug: {
+        agentive: [
+          {
+            stage: 'failed',
+            title: 'Fix generation completeness gap: imported local module(s) never defined in the payload: ./components/Analytics',
+            giteaIssueNumber: 42,
+          },
+        ],
+      },
+    })
+
+    const r = await runCompletenessBackfillSweep({ dryRun: false })
+
+    expect(r.results[0].disposition).toBe('already_tracked')
+    expect(createTask).not.toHaveBeenCalled()
+  })
+
+  it('#2706 fix: DOES still re-file a `failed` task whose Gitea issue was never opened (giteaIssueNumber null)', async () => {
+    const { runCompletenessBackfillSweep, createTask } = await load({
+      apps: [{ slug: 'agentive', chatId: 'chat-agentive' }],
+      generations: { 'chat-agentive': { generatedCode: MISSING_IMPORT_CODE } },
+      existingTasksBySlug: {
+        agentive: [
+          {
+            stage: 'failed',
+            title: 'Fix generation completeness gap: imported local module(s) never defined in the payload: ./components/Analytics',
+            giteaIssueNumber: null,
+          },
+        ],
+      },
+    })
+
+    const r = await runCompletenessBackfillSweep({ dryRun: false })
+
+    expect(r.results[0].disposition).toBe('filed_task')
+    expect(createTask).toHaveBeenCalled()
+  })
+
   it('reports file_failed (never crashes) when createTask returns null', async () => {
     const { runCompletenessBackfillSweep } = await load({
       apps: [{ slug: 'agentive', chatId: 'chat-agentive' }],
@@ -572,7 +614,7 @@ async function loadShowcase(opts: {
   rows: Array<{ chat_id: string; generated_code: string; prompt?: string; title?: string; is_showcase?: boolean }>
   registryEntries?: Record<string, { entry: unknown; verified: boolean }>
   generations?: Record<string, FakeGeneration | null>
-  existingTasksBySlug?: Record<string, { stage: string; title: string }[]>
+  existingTasksBySlug?: Record<string, { stage: string; title: string; giteaIssueNumber?: number | null }[]>
   createTaskFails?: boolean
 }) {
   const listAllGenerations = vi.fn(async () => opts.rows)
@@ -769,6 +811,27 @@ export default function LeadsPanel() {
           {
             stage: 'todo',
             title: 'Fix generation completeness gap: imported local module(s) never defined in the payload: ./components/Analytics',
+          },
+        ],
+      },
+    })
+
+    const r = await runShowcaseCompletenessBackfillSweep({ dryRun: false })
+
+    expect(r.gapsFound).toBe(1)
+    expect(r.results[0].disposition).toBe('already_tracked')
+    expect(createTask).not.toHaveBeenCalled()
+  })
+
+  it('#2706 fix: does NOT double-file when the only existing task is `failed` but already has a real Gitea issue', async () => {
+    const { runShowcaseCompletenessBackfillSweep, createTask } = await loadShowcase({
+      rows: [{ chat_id: 'chat-wallkind', generated_code: SHOWCASE_PADDING + MISSING_IMPORT_CODE, title: 'Wallkind', is_showcase: true }],
+      existingTasksBySlug: {
+        'wallkind-chat-w': [
+          {
+            stage: 'failed',
+            title: 'Fix generation completeness gap: imported local module(s) never defined in the payload: ./components/Analytics',
+            giteaIssueNumber: 7,
           },
         ],
       },

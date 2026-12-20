@@ -1179,6 +1179,80 @@ describe('POST /api/chat-ws — route-level coverage (#1202)', () => {
     expect(createTask).toHaveBeenCalled()
   })
 
+  it('#2706 fix: does NOT re-file when the existing same-title task is `failed` but already has a real Gitea issue (stops the duplicate-issue pileup)', async () => {
+    checkObedienceImpl = () => ({
+      ok: false,
+      persistenceGap: true,
+      aikitGaps: [],
+      primitiveComplianceGaps: [],
+      visitorTrackingGap: false,
+      fakeLeadCaptureGap: false,
+      alertInLeadCaptureGap: false,
+      fakeButtonGap: false,
+      hardcodedToggleGap: false,
+      axLandmarkGap: false,
+      axManifestGap: false,
+      axJsonLdGap: false,
+      axSkipNavGap: false,
+      axNavLabelGap: false,
+      axSectionLabelGap: false,
+      axAgentAttributesGap: false,
+      axComplexWidgetRoleGap: false,
+      reasons: ['missing /api/db persistence'],
+    })
+    resolveAppByChatIdMock.mockResolvedValueOnce({ slug: 'acme-co', ownerEmail: 'founder@example.com', gitOrg: 'acme-org' })
+    const { createTask, listTasks } = await import('@/lib/build/task-store')
+    ;(listTasks as any).mockResolvedValueOnce([
+      { id: 'task-0', title: 'Fix generation compliance gap: missing /api/db persistence', stage: 'failed', giteaIssueNumber: 42 },
+    ])
+    const { POST } = await import('@/app/api/chat-ws/route')
+    const req = mockJsonRequest('http://localhost/api/chat-ws', {
+      message: 'Build a todo app',
+      chatId: 'chat-with-known-app',
+    })
+    const res = await POST(req)
+    await drainSSE(res)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(createTask).not.toHaveBeenCalled()
+  })
+
+  it('#2706 fix: DOES still re-file when the existing same-title `failed` task never got a real Gitea issue (giteaIssueNumber null)', async () => {
+    checkObedienceImpl = () => ({
+      ok: false,
+      persistenceGap: true,
+      aikitGaps: [],
+      primitiveComplianceGaps: [],
+      visitorTrackingGap: false,
+      fakeLeadCaptureGap: false,
+      alertInLeadCaptureGap: false,
+      fakeButtonGap: false,
+      hardcodedToggleGap: false,
+      axLandmarkGap: false,
+      axManifestGap: false,
+      axJsonLdGap: false,
+      axSkipNavGap: false,
+      axNavLabelGap: false,
+      axSectionLabelGap: false,
+      axAgentAttributesGap: false,
+      axComplexWidgetRoleGap: false,
+      reasons: ['missing /api/db persistence'],
+    })
+    resolveAppByChatIdMock.mockResolvedValueOnce({ slug: 'acme-co', ownerEmail: 'founder@example.com', gitOrg: 'acme-org' })
+    const { createTask, listTasks } = await import('@/lib/build/task-store')
+    ;(listTasks as any).mockResolvedValueOnce([
+      { id: 'task-0', title: 'Fix generation compliance gap: missing /api/db persistence', stage: 'failed', giteaIssueNumber: null },
+    ])
+    const { POST } = await import('@/app/api/chat-ws/route')
+    const req = mockJsonRequest('http://localhost/api/chat-ws', {
+      message: 'Build a todo app',
+      chatId: 'chat-with-known-app',
+    })
+    const res = await POST(req)
+    await drainSSE(res)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(createTask).toHaveBeenCalled()
+  })
+
   it('#1928-class gap: opens the filed backlog task\'s real Gitea issue immediately, not only if/when a future nightly resolveTask() pass reaches it', async () => {
     checkObedienceImpl = () => ({
       ok: false,
