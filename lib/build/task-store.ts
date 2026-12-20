@@ -108,6 +108,18 @@ export interface BuildTask {
    */
   giteaIssueUrl?: string | null
   /**
+   * The reason the LAST `openIssueForNewTask()` attempt for this task did not
+   * result in a real Gitea issue (#2704) — e.g. `'no-git-org'` when the
+   * company isn't git-provisioned (or its registry row's `gitOrg` is falsy),
+   * or the `createIssue()` failure reason otherwise. `null`/absent once a
+   * real `giteaIssueNumber` is set, or for a task that has never had an open
+   * attempt yet. Before this field, a company whose tasks all went
+   * issue-less (#2234, #2704) was indistinguishable — from the public
+   * `/api/build/tasks` response alone — from one simply not git-provisioned
+   * yet; this makes the real reason queryable without server-log access.
+   */
+  giteaIssueError?: string | null
+  /**
    * The id of the oversized parent task this task was decomposed FROM (#904,
    * epic #900, depends on #903's `needsSplit`). Set only on a child task
    * created by `lib/build/task-splitter.ts`'s `splitTask()` — `null`/absent
@@ -423,6 +435,12 @@ export function coerceTask(raw: any, scopeKey = ''): BuildTask | null {
           ? rd.giteaBranch
           : null,
     giteaSynthetic: Boolean(rd.gitea_synthetic ?? rd.giteaSynthetic),
+    giteaIssueError:
+      typeof rd.gitea_issue_error === 'string'
+        ? rd.gitea_issue_error
+        : typeof rd.giteaIssueError === 'string'
+          ? rd.giteaIssueError
+          : null,
     retryCount:
       typeof rd.retry_count === 'number'
         ? rd.retry_count
@@ -899,6 +917,8 @@ export async function updateTask(
     giteaIssueNumber?: number | null
     /** #1086 — set/refresh the Gitea branch backing this row. */
     giteaBranch?: string | null
+    /** #2704 — set/clear the reason the last open-issue attempt didn't land a real Gitea issue (see BuildTask.giteaIssueError). */
+    giteaIssueError?: string | null
     /** How many times the stale-in_progress reaper has requeued this row (see BuildTask.retryCount). */
     retryCount?: number | null
   },
@@ -910,6 +930,7 @@ export async function updateTask(
   if (patch.taskId !== undefined) patchFields.task_id = patch.taskId
   if (patch.giteaIssueNumber !== undefined) patchFields.gitea_issue_number = patch.giteaIssueNumber
   if (patch.giteaBranch !== undefined) patchFields.gitea_branch = patch.giteaBranch
+  if (patch.giteaIssueError !== undefined) patchFields.gitea_issue_error = patch.giteaIssueError
   if (patch.retryCount !== undefined) patchFields.retry_count = patch.retryCount
   // Nothing to change beyond the timestamp → treat as a no-op success.
   if (Object.keys(patchFields).length === 1) return true

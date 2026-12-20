@@ -379,6 +379,20 @@ describe('coerceTask (#55)', () => {
     const t = coerceTask({ title: 'x' })
     expect(t?.parentTaskId).toBeNull()
   })
+
+  // #2704: giteaIssueError coercion
+  it('coerces a persisted gitea_issue_error through (#2704)', () => {
+    const t = coerceTask({ title: 'x', gitea_issue_error: 'no-git-org' })
+    expect(t?.giteaIssueError).toBe('no-git-org')
+  })
+  it('accepts the camelCase alias (giteaIssueError)', () => {
+    const t = coerceTask({ title: 'x', giteaIssueError: 'gitea unreachable' })
+    expect(t?.giteaIssueError).toBe('gitea unreachable')
+  })
+  it('defaults giteaIssueError to null when absent', () => {
+    const t = coerceTask({ title: 'x' })
+    expect(t?.giteaIssueError).toBeNull()
+  })
 })
 
 // ---------- needsSplit ----------
@@ -860,6 +874,26 @@ describe('updateTask (#55)', () => {
     expect(ok).toBe(true)
     const putCall = fn.mock.calls.find((c) => /\/rows\/row-abc$/.test(String(c[0])))!
     expect(JSON.parse(putCall[1].body).row_data.gitea_branch).toBe('task/t1')
+  })
+
+  it('persists giteaIssueError on a patch (#2704)', async () => {
+    const fn = mockUpdateFlow({
+      existingRow: { row_id: 'row-abc', row_data: { id: 't1', stage: 'todo', scope_key: 'a::b' } },
+    })
+    const ok = await updateTask('a::b', 't1', { giteaIssueError: 'no-git-org' })
+    expect(ok).toBe(true)
+    const putCall = fn.mock.calls.find((c) => /\/rows\/row-abc$/.test(String(c[0])))!
+    expect(JSON.parse(putCall[1].body).row_data.gitea_issue_error).toBe('no-git-org')
+  })
+
+  it('clears giteaIssueError with an explicit null patch (#2704)', async () => {
+    const fn = mockUpdateFlow({
+      existingRow: { row_id: 'row-abc', row_data: { id: 't1', stage: 'todo', scope_key: 'a::b', gitea_issue_error: 'no-git-org' } },
+    })
+    const ok = await updateTask('a::b', 't1', { giteaIssueError: null })
+    expect(ok).toBe(true)
+    const putCall = fn.mock.calls.find((c) => /\/rows\/row-abc$/.test(String(c[0])))!
+    expect(JSON.parse(putCall[1].body).row_data.gitea_issue_error).toBeNull()
   })
 
   it('persists retryCount on a patch', async () => {

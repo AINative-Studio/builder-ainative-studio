@@ -256,10 +256,10 @@ describe('resolveTask — end-to-end orchestration', () => {
       h.createIssue.mockResolvedValue({ ok: true, issueNumber: 777, url: 'https://git.ainative.studio/ws-1/slug/issues/777' })
 
       await resolveTask('owner::slug', TASK, 'slug')
-      expect(h.updateTask).toHaveBeenCalledWith('owner::slug', 't_abc123', { giteaIssueNumber: 777 })
+      expect(h.updateTask).toHaveBeenCalledWith('owner::slug', 't_abc123', { giteaIssueNumber: 777, giteaIssueError: null })
     })
 
-    it('degrades gracefully (logs, proceeds) when issue creation fails — never blocks the resolver', async () => {
+    it('degrades gracefully (logs, proceeds) when issue creation fails — never blocks the resolver, but persists the real reason (#2704)', async () => {
       setupSuccess()
       h.createIssue.mockResolvedValue({ ok: false, reason: 'gitea unreachable' })
 
@@ -269,15 +269,17 @@ describe('resolveTask — end-to-end orchestration', () => {
       expect(h.implementTask).toHaveBeenCalled()
       // No issue number to persist when creation failed.
       expect(h.updateTask).not.toHaveBeenCalledWith('owner::slug', 't_abc123', expect.objectContaining({ giteaIssueNumber: expect.anything() }))
+      expect(h.updateTask).toHaveBeenCalledWith('owner::slug', 't_abc123', { giteaIssueError: 'gitea unreachable' })
     })
 
-    it('degrades gracefully (never throws, proceeds) when createIssue itself rejects', async () => {
+    it('degrades gracefully (never throws, proceeds) when createIssue itself rejects, and persists the error message (#2704)', async () => {
       setupSuccess()
       h.createIssue.mockRejectedValue(new Error('network down'))
 
       const result = await resolveTask('owner::slug', TASK, 'slug')
       expect(result.ok).toBe(true)
       expect(result.stage).toBe('completed')
+      expect(h.updateTask).toHaveBeenCalledWith('owner::slug', 't_abc123', { giteaIssueError: 'network down' })
     })
 
     it('never opens a duplicate issue for a task that already has one', async () => {
@@ -943,8 +945,9 @@ describe('openIssueForNewTask (#1928)', () => {
     const result = await openIssueForNewTask('owner::slug', 'ws-1', 'slug', freshTask)
 
     expect(h.createIssue).toHaveBeenCalledWith('ws-1', 'slug', freshTask.title, expect.any(String))
-    expect(h.updateTask).toHaveBeenCalledWith('owner::slug', 't_fresh', { giteaIssueNumber: 202 })
+    expect(h.updateTask).toHaveBeenCalledWith('owner::slug', 't_fresh', { giteaIssueNumber: 202, giteaIssueError: null })
     expect(result.giteaIssueNumber).toBe(202)
+    expect(result.giteaIssueError).toBeNull()
   })
 
   it('never calls createIssue when the company has no gitOrg yet (not git-provisioned)', async () => {
@@ -963,6 +966,17 @@ describe('openIssueForNewTask (#1928)', () => {
     }
   })
 
+  it('#2704: persists giteaIssueError: "no-git-org" on the task when gitOrg is missing', async () => {
+    await openIssueForNewTask('owner::slug', null, 'slug', freshTask)
+    expect(h.updateTask).toHaveBeenCalledWith('owner::slug', 't_fresh', { giteaIssueError: 'no-git-org' })
+  })
+
+  it('#2704: does not re-write giteaIssueError when it is already "no-git-org" (avoids redundant writes every nightly pass)', async () => {
+    const alreadyFlagged: BuildTask = { ...freshTask, id: 't_already_flagged', giteaIssueError: 'no-git-org' }
+    await openIssueForNewTask('owner::slug', null, 'slug', alreadyFlagged)
+    expect(h.updateTask).not.toHaveBeenCalled()
+  })
+
   it('never opens a duplicate issue for a task that already has one', async () => {
     const taskWithIssue: BuildTask = { ...TASK, id: 't_has_one', giteaIssueNumber: 55 }
     const result = await openIssueForNewTask('owner::slug', 'ws-1', 'slug', taskWithIssue)
@@ -970,16 +984,17 @@ describe('openIssueForNewTask (#1928)', () => {
     expect(result).toBe(taskWithIssue)
   })
 
-  it('degrades gracefully (never throws) when createIssue fails', async () => {
+  it('degrades gracefully (never throws) when createIssue fails, and persists the real reason (#2704)', async () => {
     h.createIssue.mockResolvedValue({ ok: false, reason: 'gitea unreachable' })
     const result = await openIssueForNewTask('owner::slug', 'ws-1', 'slug', freshTask)
-    expect(h.updateTask).not.toHaveBeenCalled()
+    expect(h.updateTask).toHaveBeenCalledWith('owner::slug', 't_fresh', { giteaIssueError: 'gitea unreachable' })
     expect(result).toBe(freshTask)
   })
 
-  it('degrades gracefully (never throws) when createIssue itself throws', async () => {
+  it('degrades gracefully (never throws) when createIssue itself throws, and persists the error message (#2704)', async () => {
     h.createIssue.mockRejectedValue(new Error('network blip'))
     const result = await openIssueForNewTask('owner::slug', 'ws-1', 'slug', freshTask)
+    expect(h.updateTask).toHaveBeenCalledWith('owner::slug', 't_fresh', { giteaIssueError: 'network blip' })
     expect(result).toBe(freshTask)
   })
 })

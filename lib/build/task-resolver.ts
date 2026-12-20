@@ -262,17 +262,32 @@ export async function openIssueForNewTask(
     // shape a company whose registry row lost its `gitOrg` produces — so at
     // least leave a trace a future audit can grep for.
     console.warn(`[task-resolver] openIssueForNewTask: no gitOrg for "${slug}" (scopeKey=${scopeKey}) — task ${task.id} will have no Gitea issue`)
+    // #2704: also persist the reason on the task row itself, so a sweep
+    // reading the public task list (no server-log access, e.g. this repo's
+    // own overnight audit loop) can tell "never git-provisioned" apart from
+    // "never attempted" without guessing — best-effort, never throws.
+    if (task.giteaIssueError !== 'no-git-org') {
+      await updateTask(scopeKey, task.id, { giteaIssueError: 'no-git-org' }).catch(() => {})
+    }
     return task
   }
   try {
     const result = await createIssue(gitOrg, slug, task.title, buildTaskIssueBody(task))
     if (result.ok && result.issueNumber) {
-      await updateTask(scopeKey, task.id, { giteaIssueNumber: result.issueNumber })
-      return { ...task, giteaIssueNumber: result.issueNumber }
+      await updateTask(scopeKey, task.id, { giteaIssueNumber: result.issueNumber, giteaIssueError: null })
+      return { ...task, giteaIssueNumber: result.issueNumber, giteaIssueError: null }
     }
     console.warn('[task-resolver] openIssueForNewTask: createIssue did not succeed:', result.reason)
+    const reason = String(result.reason || 'createIssue failed').slice(0, 300)
+    if (task.giteaIssueError !== reason) {
+      await updateTask(scopeKey, task.id, { giteaIssueError: reason }).catch(() => {})
+    }
   } catch (e) {
-    console.warn('[task-resolver] openIssueForNewTask threw:', (e as Error)?.message || e)
+    const reason = String((e as Error)?.message || e || 'createIssue threw').slice(0, 300)
+    console.warn('[task-resolver] openIssueForNewTask threw:', reason)
+    if (task.giteaIssueError !== reason) {
+      await updateTask(scopeKey, task.id, { giteaIssueError: reason }).catch(() => {})
+    }
   }
   return task
 }
@@ -390,15 +405,19 @@ export async function resolveTask(scopeKey: string, task: BuildTask, slug: strin
       const issueResult = await createIssue(app.gitOrg, slug, task.title, buildTaskIssueBody(task))
       if (issueResult.ok && issueResult.issueNumber) {
         issueNumber = issueResult.issueNumber
-        await updateTask(scopeKey, task.id, { giteaIssueNumber: issueResult.issueNumber })
+        await updateTask(scopeKey, task.id, { giteaIssueNumber: issueResult.issueNumber, giteaIssueError: null })
         if (traceId) {
           await addTraceStep(traceId, `Opened a real Gitea issue before implementation: #${issueResult.issueNumber}.`, 'open_issue')
         }
       } else {
         console.warn('[task-resolver] createIssue did not succeed, proceeding without an issue:', issueResult.reason)
+        // #2704 — persist the real reason so a sweep of the public task list
+        // can tell this apart from "never attempted" without server logs.
+        await updateTask(scopeKey, task.id, { giteaIssueError: String(issueResult.reason || 'createIssue failed').slice(0, 300) }).catch(() => {})
       }
     } catch (e) {
       console.warn('[task-resolver] createIssue threw, proceeding without an issue:', (e as Error)?.message || e)
+      await updateTask(scopeKey, task.id, { giteaIssueError: String((e as Error)?.message || e || 'createIssue threw').slice(0, 300) }).catch(() => {})
     }
   }
 
