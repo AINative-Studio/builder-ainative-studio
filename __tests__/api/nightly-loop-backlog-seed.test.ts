@@ -324,6 +324,26 @@ describe('GET /api/build/nightly-loop — backlog task seeding (#898)', () => {
     expect(h.createTask).toHaveBeenCalledTimes(1)
   })
 
+  it('#2304 — when readTaskStatus carries a real detail (core explained itself), the failed row\'s output includes it instead of just the bare status', async () => {
+    h.listEnrolled.mockResolvedValue([COMPANY_ENROLLMENT])
+    h.listTasks.mockResolvedValue([
+      { id: 'prior', scopeKey: 'x', title: 'Nightly backlog: Acme Co', stage: 'todo', source: 'recurring', taskId: 'swarm-task-8', createdAt: '', updatedAt: '2026-10-23T00:00:00Z' },
+    ])
+    h.readTaskStatus.mockResolvedValue({
+      taskId: 'swarm-task-8', dispatchedAt: '2026-10-23T00:00:00Z', status: 'failed',
+      detail: 'Agent exceeded max retries on tool call',
+    })
+    h.runNightlyLoop.mockResolvedValue({
+      companyId: 'acme-co', briefing: null, taskId: 'swarm-task-9', status: 'dispatched', detail: 'ok',
+    })
+    await GET(req())
+
+    expect(h.updateTask).toHaveBeenCalledWith('founder@acme.co::acme-co', 'prior', {
+      stage: 'failed',
+      output: expect.stringContaining('Agent exceeded max retries on tool call'),
+    })
+  })
+
   it('#1521 — no API key configured: skips the status-read entirely but still seeds tonight\'s row when there is no prior unresolved task', async () => {
     h.listEnrolled.mockResolvedValue([COMPANY_ENROLLMENT])
     h.getAinativeApiKey.mockReturnValue('')

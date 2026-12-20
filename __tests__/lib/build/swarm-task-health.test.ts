@@ -23,6 +23,8 @@ vi.mock('@/lib/build/env-keys', () => ({ getAinativeApiKey: h.getAinativeApiKey 
 import {
   summarizeSwarmTaskStates,
   assessSwarmHealth,
+  readTaskStatus,
+  extractSwarmTaskDetail,
   STALL_SLA_HOURS,
   type SwarmTaskState,
 } from '@/lib/build/swarm-task-health'
@@ -123,6 +125,59 @@ describe('summarizeSwarmTaskStates — pure stall verdict (#1055)', () => {
       { taskId: 't1', status: 'completed', dispatchedAt: at },
     ])
     expect(v.lastCompletedAt).toBe(at)
+  })
+})
+
+describe('extractSwarmTaskDetail — surfacing WHY core reported a failure (#2304)', () => {
+  it('picks the first non-empty candidate field, in priority order', () => {
+    expect(extractSwarmTaskDetail({ status: 'failed', error: 'boom' })).toBe('boom')
+    expect(extractSwarmTaskDetail({ status: 'failed', reason: 'timed out' })).toBe('timed out')
+    expect(extractSwarmTaskDetail({ status: 'failed', message: 'bad prompt' })).toBe('bad prompt')
+    // `error` beats `reason` when both are present — first match wins.
+    expect(extractSwarmTaskDetail({ error: 'a', reason: 'b' })).toBe('a')
+  })
+
+  it('returns undefined (never fabricates) when core said nothing beyond status', () => {
+    expect(extractSwarmTaskDetail({ status: 'failed' })).toBeUndefined()
+    expect(extractSwarmTaskDetail(null)).toBeUndefined()
+    expect(extractSwarmTaskDetail('not an object')).toBeUndefined()
+    expect(extractSwarmTaskDetail({ status: 'failed', error: '   ' })).toBeUndefined()
+  })
+
+  it('ignores a non-string candidate rather than stringifying garbage into the task row', () => {
+    expect(extractSwarmTaskDetail({ error: { nested: true }, reason: 'real reason' })).toBe('real reason')
+  })
+
+  it('caps an oversized detail at 300 chars so it cannot dominate the task row', () => {
+    const long = 'x'.repeat(500)
+    const detail = extractSwarmTaskDetail({ error: long })
+    expect(detail).toHaveLength(300)
+  })
+})
+
+describe('readTaskStatus — passes core\'s real detail through alongside status (#2304)', () => {
+  const realFetch = global.fetch
+  afterEach(() => {
+    global.fetch = realFetch
+    vi.restoreAllMocks()
+  })
+
+  it('attaches `detail` when core\'s response carries a real failure reason', async () => {
+    global.fetch = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ status: 'failed', error: 'agent timed out after 3 retries' }),
+    })) as any
+    const state = await readTaskStatus({ taskId: 'a', dispatchedAt: hoursAgo(1) }, 'key')
+    expect(state.status).toBe('failed')
+    expect(state.detail).toBe('agent timed out after 3 retries')
+  })
+
+  it('omits `detail` entirely (not an empty string) when core says nothing beyond status', async () => {
+    global.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ status: 'failed' }) })) as any
+    const state = await readTaskStatus({ taskId: 'a', dispatchedAt: hoursAgo(1) }, 'key')
+    expect(state.status).toBe('failed')
+    expect(state.detail).toBeUndefined()
+    expect('detail' in state).toBe(false)
   })
 })
 

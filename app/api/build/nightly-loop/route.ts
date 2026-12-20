@@ -791,7 +791,7 @@ async function runForCompany(
             const output = giveUp
               ? `Gave up after ${Math.round(priorAgeHours)}h — core's swarm status endpoint never confirmed this task finished. This task was not completed; it will need to be re-queued to retry.`
               : (realStage === 'failed' || realStage === 'rejected') && state
-                ? `Core's swarm reported this task as "${state.status}" — it did not complete. This task was not completed; it will need to be re-queued to retry.`
+                ? `Core's swarm reported this task as "${state.status}"${state.detail ? ` (${state.detail})` : ''} — it did not complete. This task was not completed; it will need to be re-queued to retry.`
                 : undefined
             await updateTask(scopeKey, priorUnresolved.id, {
               stage: realStage,

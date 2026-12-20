@@ -85,6 +85,13 @@ export type SwarmTaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'u
 
 export interface SwarmTaskState extends DispatchedTaskRef {
   status: SwarmTaskStatus
+  /**
+   * Whatever real failure reason core's own status response carried
+   * alongside `status`/`task_status`, if any — see extractSwarmTaskDetail()'s
+   * doc for why this exists. Undefined (never a fabricated string) when core
+   * didn't say anything beyond the bare status.
+   */
+  detail?: string
 }
 
 export interface SwarmHealthVerdict {
@@ -198,6 +205,43 @@ function ainativeApi(): string {
 }
 
 /**
+ * Best-effort extraction of WHY core's swarm reported a task as failed, from
+ * whatever extra field its own status response carries alongside
+ * `status`/`task_status`.
+ *
+ * Found during an overnight render/dashboard-integrity sweep (#2304's
+ * thread): readTaskStatus() below previously read ONLY `data.status` /
+ * `data.task_status` and threw away every other field in the response
+ * before it ever reached the nightly loop. Confirmed live on
+ * groundwork/candor/wrench (and every other sampled company-track company):
+ * every single failed company-track task's recorded `output` is the
+ * identical, content-free `Core's swarm reported this task as "failed"` —
+ * true whether core's own API explained the real cause or not, because
+ * nothing downstream of `res.json()` ever looked past `.status`. That
+ * collapses every distinct real failure (a bad prompt, an agent timeout, an
+ * internal core error, ...) into one indistinguishable message, which is
+ * exactly the kind of gap #2276 already fixed once for the app-track
+ * pipeline's own empty-`output` failures — this is the company-track
+ * equivalent, on the read side instead of the write side.
+ *
+ * Checks the field names a job-status API commonly uses, in order, and
+ * returns the first non-empty string found; undefined (never a fabricated
+ * reason) when none is present — core's status endpoint may genuinely say
+ * nothing more than "failed", and this must not invent detail it doesn't
+ * have. Capped to 300 chars so a runaway/garbage value can't dominate the
+ * task row's `output`.
+ */
+export function extractSwarmTaskDetail(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object') return undefined
+  const d = data as Record<string, unknown>
+  const candidates = [d.error, d.error_message, d.failure_reason, d.reason, d.message, d.detail]
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) return c.trim().slice(0, 300)
+  }
+  return undefined
+}
+
+/**
  * Read one task's real status from core's own agent-swarm status endpoint —
  * `GET /api/v1/public/agent-swarm/tasks/{id}`, the exact endpoint the live
  * audit used. Core-owned: this is a read of someone else's system, so every
@@ -221,7 +265,12 @@ export async function readTaskStatus(ref: DispatchedTaskRef, key: string): Promi
     )
     if (!res.ok) return { ...ref, status: 'unknown' }
     const data = await res.json().catch(() => null)
-    return { ...ref, status: normalizeSwarmStatus((data as any)?.status ?? (data as any)?.task_status) }
+    const detail = extractSwarmTaskDetail(data)
+    return {
+      ...ref,
+      status: normalizeSwarmStatus((data as any)?.status ?? (data as any)?.task_status),
+      ...(detail ? { detail } : {}),
+    }
   } catch {
     return { ...ref, status: 'unknown' }
   }
