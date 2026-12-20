@@ -36,6 +36,8 @@ import {
   isStaleInProgress,
   MAX_REAP_RETRIES,
   hasBeenAttempted,
+  isStarved,
+  STARVATION_ESCALATION_MS,
 } from '@/lib/build/task-resolution-loop'
 import type { BuildTask } from '@/lib/build/task-store'
 
@@ -122,19 +124,29 @@ describe('runTaskResolutions (#433)', () => {
   })
 
   it('#2291 — a never-attempted task is selected over an older task that has already been attempted and deferred back to todo, even though the deferred one is FIFO-older', async () => {
-    h.listTasks.mockResolvedValue([
-      // Already attempted at least once (updatedAt moved past createdAt —
-      // e.g. a prior night's Gitea-400 "Stuck" defer) — FIFO-oldest, but
-      // must not win the single free-tier slot over fresh work.
-      task({ id: 'stuck-oldest', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' }),
-      // Never attempted — createdAt === updatedAt — filed 14 days later but
-      // must go first per #2291.
-      task({ id: 'fresh-newer', createdAt: '2026-01-15T00:00:00.000Z', updatedAt: '2026-01-15T00:00:00.000Z' }),
-    ])
-    h.resolveTask.mockResolvedValue({ ok: true, stage: 'completed' })
-    await runTaskResolutions('a::b', 'my-co')
-    expect(h.resolveTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'fresh-newer' }), 'my-co')
-    expect(h.resolveTask).not.toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'stuck-oldest' }), 'my-co')
+    // Pin "now" close to the fixture's own dates so stuck-oldest is well
+    // within STARVATION_ESCALATION_MS (#2238, tested separately below) — this
+    // isolates the original #2291 ordering from the newer escalation feature.
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-02T08:00:00.000Z'))
+    try {
+      h.listTasks.mockResolvedValue([
+        // Already attempted at least once (updatedAt moved past createdAt —
+        // e.g. a prior night's Gitea-400 "Stuck" defer) — FIFO-oldest, but
+        // must not win the single free-tier slot over fresh work. Only 8h
+        // stale relative to "now" — not yet starved.
+        task({ id: 'stuck-oldest', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' }),
+        // Never attempted — createdAt === updatedAt — filed after the
+        // deferred one but must still go first per #2291.
+        task({ id: 'fresh-newer', createdAt: '2026-01-02T06:00:00.000Z', updatedAt: '2026-01-02T06:00:00.000Z' }),
+      ])
+      h.resolveTask.mockResolvedValue({ ok: true, stage: 'completed' })
+      await runTaskResolutions('a::b', 'my-co')
+      expect(h.resolveTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'fresh-newer' }), 'my-co')
+      expect(h.resolveTask).not.toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'stuck-oldest' }), 'my-co')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('#2291 — still retries an already-attempted task when every fresh task has already had a turn this run (capacity left over)', async () => {
@@ -147,6 +159,74 @@ describe('runTaskResolutions (#433)', () => {
     expect(res.attempted).toBe(2)
     expect(h.resolveTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'fresh-newer' }), 'my-co')
     expect(h.resolveTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'stuck-oldest' }), 'my-co')
+  })
+
+  describe('#2238 — starvation escalation reclaims a slot for a long-stuck already-attempted task', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('escalates an already-attempted task past STARVATION_ESCALATION_MS ahead of a never-attempted task, reclaiming the single free-tier slot', async () => {
+      vi.setSystemTime(new Date('2026-01-03T01:00:01.000Z')) // 25h after stuck-oldest's last attempt
+      h.listTasks.mockResolvedValue([
+        // Attempted once, then stale for 25h — past STARVATION_ESCALATION_MS.
+        task({ id: 'starved', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' }),
+        // Never attempted, filed after — would normally win the #2291 bucket
+        // order, but there is only one slot (hobbyist default) and the
+        // starved task reclaims it.
+        task({ id: 'fresh-newer', createdAt: '2026-01-02T06:00:00.000Z', updatedAt: '2026-01-02T06:00:00.000Z' }),
+      ])
+      h.resolveTask.mockResolvedValue({ ok: true, stage: 'completed' })
+      const res = await runTaskResolutions('a::b', 'my-co')
+      expect(res.attempted).toBe(1)
+      expect(h.resolveTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'starved' }), 'my-co')
+      expect(h.resolveTask).not.toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'fresh-newer' }), 'my-co')
+    })
+
+    it('still resolves fresh work the same run when capacity allows both the starved task and fresh tasks', async () => {
+      vi.setSystemTime(new Date('2026-01-03T01:00:01.000Z'))
+      h.listTasks.mockResolvedValue([
+        task({ id: 'starved', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' }),
+        task({ id: 'fresh-newer', createdAt: '2026-01-02T06:00:00.000Z', updatedAt: '2026-01-02T06:00:00.000Z' }),
+      ])
+      h.resolveTask.mockResolvedValue({ ok: true, stage: 'completed' })
+      const res = await runTaskResolutions('a::b', 'my-co', 'starter') // limit 3 — both fit
+      expect(res.attempted).toBe(2)
+      expect(h.resolveTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'starved' }), 'my-co')
+      expect(h.resolveTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'fresh-newer' }), 'my-co')
+    })
+
+    it('reclaims only ONE slot even with multiple starved tasks — the oldest-stale one — leaving the rest to ordinary #2291 ordering', async () => {
+      vi.setSystemTime(new Date('2026-01-05T00:00:01.000Z'))
+      h.listTasks.mockResolvedValue([
+        // Both starved (well past 24h), but 'starved-newer' went stale more
+        // recently than 'starved-oldest' — only the latter should reclaim
+        // the single hobbyist-tier slot this run.
+        task({ id: 'starved-oldest', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T12:00:00.000Z' }),
+        task({ id: 'starved-newer', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T12:00:00.000Z' }),
+        task({ id: 'fresh-newest', createdAt: '2026-01-03T00:00:00.000Z', updatedAt: '2026-01-03T00:00:00.000Z' }),
+      ])
+      h.resolveTask.mockResolvedValue({ ok: true, stage: 'completed' })
+      const res = await runTaskResolutions('a::b', 'my-co')
+      expect(res.attempted).toBe(1)
+      expect(h.resolveTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'starved-oldest' }), 'my-co')
+    })
+
+    it('never reclaims a slot when nothing is starved (pure #2291 behavior unchanged)', async () => {
+      vi.setSystemTime(new Date('2026-01-02T08:00:00.000Z')) // only 8h stale
+      h.listTasks.mockResolvedValue([
+        task({ id: 'stuck-oldest', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' }),
+        task({ id: 'fresh-newer', createdAt: '2026-01-02T06:00:00.000Z', updatedAt: '2026-01-02T06:00:00.000Z' }),
+      ])
+      h.resolveTask.mockResolvedValue({ ok: true, stage: 'completed' })
+      await runTaskResolutions('a::b', 'my-co')
+      expect(h.resolveTask).toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'fresh-newer' }), 'my-co')
+      expect(h.resolveTask).not.toHaveBeenCalledWith('a::b', expect.objectContaining({ id: 'stuck-oldest' }), 'my-co')
+    })
   })
 
   it('never throws when listing tasks fails', async () => {
@@ -654,6 +734,39 @@ describe('hasBeenAttempted (#2291 — FIFO starvation signal)', () => {
 
   it('is false when updatedAt is unexpectedly before createdAt (malformed data, never wrongly deprioritized)', () => {
     expect(hasBeenAttempted({ createdAt: '2026-01-02T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' })).toBe(false)
+  })
+})
+
+describe('isStarved (#2238 — starvation-escalation signal)', () => {
+  it('is false for a never-attempted task regardless of age', () => {
+    const now = Date.parse('2026-06-01T00:00:00.000Z')
+    expect(isStarved({ createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }, now)).toBe(false)
+  })
+
+  it('is false for an attempted task still within STARVATION_ESCALATION_MS', () => {
+    const now = Date.parse('2026-01-02T23:00:00.000Z') // 23h after updatedAt
+    expect(isStarved({ createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' }, now)).toBe(false)
+  })
+
+  it('is true for an attempted task past STARVATION_ESCALATION_MS with no further progress', () => {
+    const now = Date.parse('2026-01-03T01:00:01.000Z') // 25h after updatedAt
+    expect(isStarved({ createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' }, now)).toBe(true)
+  })
+
+  it('is false when updatedAt is missing (cannot compare, never wrongly escalated)', () => {
+    const now = Date.parse('2026-06-01T00:00:00.000Z')
+    expect(isStarved({ createdAt: '2026-01-01T00:00:00.000Z', updatedAt: undefined as unknown as string }, now)).toBe(false)
+  })
+
+  it('respects a custom thresholdMs', () => {
+    // Attempted once, 2h ago — not starved against the real 24h default, but
+    // starved against a tighter 1h threshold passed explicitly.
+    const attempted = { createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }
+    const now = Date.parse('2026-01-01T02:00:00.000Z')
+    expect(isStarved(attempted, now)).toBe(false) // never-attempted — always false
+    const attemptedOnce = { createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:05:00.000Z' }
+    expect(isStarved(attemptedOnce, now, STARVATION_ESCALATION_MS)).toBe(false)
+    expect(isStarved(attemptedOnce, now, 60 * 60 * 1000)).toBe(true)
   })
 })
 
