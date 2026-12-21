@@ -31,6 +31,7 @@
 
 import { shadcnFiles } from '../sandpack/shadcn-bundle'
 import { aikitFiles } from '../sandpack/aikit-bundle'
+import { stubMissingLocalComponents } from '../sandpack/build-files'
 
 export interface FileMap {
   [relativePath: string]: string
@@ -276,6 +277,45 @@ export function generateCompanyScaffold(files: FileMap): FileMap {
   const hasPublicFile = Object.keys(files).some((p) => p.replace(/^\/+/, '').startsWith('public/'))
   if (!hasPublicFile) {
     scaffolded['public/.gitkeep'] = ''
+  }
+
+  // #2710 follow-up to #2196: #2196 only taught this scaffold about the
+  // shadcn/AIKit sibling-bundle gap (needsUiKitBundle() above) — a company's
+  // OWN generated component that one of its files imports but that was
+  // never actually written (e.g. `src/App.tsx` imports `./components/
+  // Invoices` with no `src/components/Invoices.tsx` anywhere in the
+  // payload, confirmed live this run on 3 sampled companies) has no
+  // fallback here at all. The free Sandpack preview already calls this
+  // exact function (lib/sandpack/build-files.ts's buildSandpackFiles()) so
+  // that path only loses the one missing section (stubbed to render
+  // nothing); this scaffold feeds the real Railway `next build`, which has
+  // no such protection and fails the ENTIRE build — "Module not found:
+  // Can't resolve './components/Invoices'" — so nothing ships at all for a
+  // gap the preview makes look harmless. Run last, after every other gap
+  // above is already filled, so only a genuinely-missing company file (never
+  // a real one, never shadcn/AIKit, which needsUiKitBundle() already
+  // provided) gets stubbed.
+  const preStubKeys = new Set(Object.keys(scaffolded))
+  stubMissingLocalComponents(scaffolded)
+  // stubMissingLocalComponents() always writes its stub at an absolute
+  // (`/`-prefixed) path — lib/sandpack/build-files.ts's own fixed
+  // convention. This scaffold's FileMap never has one: it's fed real
+  // Gitea-repo paths (no leading slash, confirmed by this file's own top
+  // doc comment) and every gap this function fills above follows the same
+  // no-leading-slash shape. Left un-normalized, a stub would either land
+  // at a path writeFileMapToTemp never actually serves to `next build`, or
+  // — if a same-named real file already exists without the slash — sit
+  // alongside it as a second, redundant key that can clobber the real file
+  // on disk depending on object key order. Normalize to match, and only
+  // keep the stub when no real file already covers that path.
+  for (const key of Object.keys(scaffolded)) {
+    if (preStubKeys.has(key) || !key.startsWith('/')) continue
+    const stubContent = scaffolded[key]
+    delete scaffolded[key]
+    const normalized = key.slice(1)
+    if (!hasFile(scaffolded, normalized)) {
+      scaffolded[normalized] = stubContent
+    }
   }
 
   return scaffolded

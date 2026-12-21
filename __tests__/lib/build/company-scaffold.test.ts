@@ -247,3 +247,76 @@ describe('generateCompanyScaffold — AIKit/shadcn sibling bundle gap (Railway d
     expect(result['src/components/aikit/index.ts']).toBeUndefined()
   })
 })
+
+describe('generateCompanyScaffold — #2710: missing company-specific local component (Railway deploy path)', () => {
+  // Real repro shape confirmed live this run on the "Fascia" roofing CRM
+  // (49AttPLPQ4_5RgIohMhtY): App.tsx default-imports a component that was
+  // never generated at all. Unlike the shadcn/AIKit case (#2196), this has
+  // no builtin bundle to fall back on — the ONLY thing that can make the
+  // import resolve is an inert stub.
+  it('stubs a default-imported company component that was never generated, so `next build` can resolve it', () => {
+    const result = generateCompanyScaffold({
+      'src/App.tsx':
+        "import Invoices from './components/Invoices'\nexport default function App() { return <Invoices /> }",
+    })
+    expect(result['src/components/Invoices.tsx']).toBeDefined()
+    expect(result['src/components/Invoices.tsx']).toMatch(/export default/)
+  })
+
+  // Real repro shape confirmed live on "Flo" (BXmf9E9Nc9frHgXV4JHI3): 5
+  // sibling components imported by App.tsx, none ever generated.
+  it('stubs every missing sibling when several are imported at once', () => {
+    const result = generateCompanyScaffold({
+      'src/App.tsx': [
+        "import ExpenseTracker from './components/ExpenseTracker'",
+        "import CashFlowForecast from './components/CashFlowForecast'",
+        'export default function App() { return <ExpenseTracker /> }',
+      ].join('\n'),
+    })
+    expect(result['src/components/ExpenseTracker.tsx']).toBeDefined()
+    expect(result['src/components/CashFlowForecast.tsx']).toBeDefined()
+  })
+
+  // Real repro shape confirmed live on "Candor" (_CdeCH8SLw7Sceo13JklI):
+  // missing components imported BY NAME, not by default.
+  it('stubs a named-imported missing component too, not just default imports', () => {
+    const result = generateCompanyScaffold({
+      'src/App.tsx':
+        "import { SessionHistory } from './components/SessionHistory'\nexport default function App() { return <SessionHistory /> }",
+    })
+    expect(result['src/components/SessionHistory.tsx']).toBeDefined()
+    expect(result['src/components/SessionHistory.tsx']).toMatch(/export const SessionHistory/)
+  })
+
+  it('never overwrites a real company component that genuinely exists', () => {
+    const realInvoices = "export default function Invoices() { return <div className='real' /> }"
+    const result = generateCompanyScaffold({
+      'src/App.tsx': "import Invoices from './components/Invoices'\nexport default function App() { return <Invoices /> }",
+      'src/components/Invoices.tsx': realInvoices,
+    })
+    expect(result['src/components/Invoices.tsx']).toBe(realInvoices)
+  })
+
+  it('still fills the real shadcn/AIKit bundle, not a stub, when both gaps are present together', () => {
+    const result = generateCompanyScaffold({
+      'src/App.tsx': [
+        "import Missing from './components/Missing'",
+        "import { Button } from './ui/button'",
+        'export default function App() { return <Missing /> }',
+      ].join('\n'),
+    })
+    expect(result['src/components/Missing.tsx']).toBeDefined()
+    expect(result['src/components/ui/button.tsx']).toMatch(/export/)
+    expect(result['src/components/ui/button.tsx']).not.toMatch(/Auto-stubbed/)
+  })
+
+  it('does nothing when every local import already resolves to a real file', () => {
+    const realSidebar = 'export default function Sidebar() { return null }'
+    const result = generateCompanyScaffold({
+      'src/App.tsx': "import Sidebar from './components/Sidebar'\nexport default function App() { return <Sidebar /> }",
+      'src/components/Sidebar.tsx': realSidebar,
+    })
+    expect(result['src/components/Sidebar.tsx']).toBe(realSidebar)
+    expect(Object.values(result).some((content) => content.includes('Auto-stubbed'))).toBe(false)
+  })
+})
