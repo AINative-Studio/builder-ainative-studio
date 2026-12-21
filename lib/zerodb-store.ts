@@ -603,7 +603,10 @@ export async function listAllGenerations(): Promise<any[]> {
  * it does not touch the underlying generated app, which stays reachable by
  * anyone who already has its direct /build/{slug} link.
  */
-export async function hideFromShowcase(chatId: string): Promise<boolean> {
+export async function hideFromShowcase(
+  chatId: string,
+  options: { dryRun?: boolean } = {},
+): Promise<boolean> {
   const id = (chatId || '').trim()
   if (!id) return false
   try {
@@ -617,6 +620,12 @@ export async function hideFromShowcase(chatId: string): Promise<boolean> {
     if (rows.length === 0) {
       console.warn(`[ZeroDB] hideFromShowcase: no generation row found for chat_id ${id}`)
       return false
+    }
+    if (options.dryRun) {
+      console.log(
+        `[ZeroDB] hideFromShowcase (dry run): would set is_showcase:false on ${rows.length} row(s) for chat_id ${id}`,
+      )
+      return true
     }
     const results = await Promise.all(
       rows.map((row: any) =>
