@@ -4,6 +4,7 @@ import { StandalonePreviewRegenerate } from '@/components/build/StandalonePrevie
 import { StandalonePreviewFrame } from '@/components/build/StandalonePreviewFrame'
 import { mintPreviewDbToken } from '@/lib/build/preview-tokens'
 import { CompanyWebMcpSsrBootstrap, CompanyWebMcpTools } from '@/components/webmcp-tools'
+import { safeJsonLdString } from '@/lib/json-ld-safe'
 
 /**
  * /build/{slug} (#207 · FIX-2) — the REAL, shareable URL for a generated company
@@ -163,7 +164,10 @@ export default async function AppSubdirPage({ params }: Props) {
 
   return (
     <div style={{ height: '100vh', display: 'flex', flexDirection: 'column', background: '#fff' }}>
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(companyJsonLd) }} />
+      {/* #2714 — name/description derive from the founder's own, unmoderated
+          idea text, so a plain JSON.stringify() here is a stored-XSS vector
+          (`</script>` breaks out of this element). */}
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: safeJsonLdString(companyJsonLd) }} />
       <CompanyWebMcpSsrBootstrap info={webMcpInfo} />
       <CompanyWebMcpTools info={webMcpInfo} />
       {/* #2209 — AX "SSR Detection" gap on generated sites: the real company
