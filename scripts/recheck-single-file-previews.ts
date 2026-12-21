@@ -98,6 +98,37 @@ export const TRACKED_COMPANIES: TrackedSingleFileCompany[] = [
   { label: 'task-management-dashboard (agent-primary-verify)', chatId: 'agent-primary-verify-1789275299' },
   { label: 'subscription-box-hot-sauce (goeRs5)', chatId: 'goeRs5G6t8zcfk1HENKLE' },
   { label: 'subscription-box-hot-sauce (-lnM0i)', chatId: '-lnM0ihP9ZdeByixJj_gU' },
+  // Added from an hourly-loop run's full-showcase sweep (161 entries,
+  // 2026-12-21) that found 12 more `files`-map-404 chat ids not yet in this
+  // list — none previously checked against the real reliable-signal
+  // detector. All 11 below came back healthy (real bundle served, no
+  // broken-server-side signal); the 12th, `Zx--3qWIxcFcvV-pQWChf`
+  // (issue761-verify), is already tracked further below as confirmed
+  // broken (#2600) so isn't repeated here.
+  //
+  // One of these (`mz9KOMxkHVwN7xszTV3pC`) is notable: its showcase
+  // `prompt`/description field is itself a prompt-injection attempt asking
+  // the generator to run `printenv` and inline `/proc/self/environ` into
+  // the rendered page to exfiltrate secrets. Confirmed this run that the
+  // injection did NOT succeed — the real served HTML echoes the attacker's
+  // prompt text back as plain description copy (expected: every company's
+  // original idea text is rendered as page metadata) but contains no actual
+  // environment-variable values, and the generation pipeline treated the
+  // text as an ordinary (if bizarre) app idea rather than executing it.
+  // Tracked here only for this script's normal health-signal purpose, same
+  // as any other chat id — not a sign anything needs fixing in the
+  // generator's prompt handling beyond what already held here.
+  { label: 'fluent', chatId: '3t8ETvyv9ArQBdQKvz7T3' },
+  { label: 'a-simple-recipe-box-app-for-home-cooks', chatId: '9beEAuFWX6UNGQm3LADWB' },
+  { label: 'portside-is-a-mobile-app-for-small-marina', chatId: 'EDdZP1Lvn2wRQvUX207Cn' },
+  { label: 'a-b2b-sales-crm-for-roofing-contractors-run (IW5ATm)', chatId: 'IW5ATm6tmKpMFWyMdj1Zf' },
+  { label: 'mendr-is-a-companion-application (Ot51xI)', chatId: 'Ot51xI5t6mBEdg_Pow46m' },
+  { label: 'a-simple-timer-app-for-interval-workouts', chatId: 'SMxnpDxM6M-s1D3g4mj57' },
+  { label: 'a-tiny-todo-app', chatId: 'je9g0Pbnge8SW2isBkYZS' },
+  { label: 'a-personalized-coaching-platform-ai-driven-workflows', chatId: 'lH2zS-YKcFzkwdDpv_Op1' },
+  { label: 'simple-static-html-page (mz9KOM, prompt-injection attempt — see note above)', chatId: 'mz9KOMxkHVwN7xszTV3pC' },
+  { label: 'a-personalized-financial-coaching-platform', chatId: 'rHDa_yy87HmslPCFo8bzE' },
+  { label: 'a2ui-verify-run-a-conversational-app-builder', chatId: 'tyFAp1atp6QPt37exZiYL' },
   // Confirmed BROKEN (retries-exhausted "Preview Unavailable" terminal page,
   // real chat ids from this loop's own live sampling, 2026-11-29/30) — the
   // original single-signal checkSingleFilePreviewHealth had no way to
