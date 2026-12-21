@@ -835,6 +835,51 @@ describe('updateTask (#55)', () => {
     expect(await updateTask('a::b', 't1', { stage: 'failed' })).toBe(false)
   })
 
+  /**
+   * #2718 — live-confirmed on real post-deploy data: a row created moments
+   * ago by the same decomposition burst that's patching it can miss the
+   * FIRST /query scan (no ordering guarantee per #2312), then show up on an
+   * immediate independent re-query. Before this fix, that miss silently
+   * dropped the patch (both the real Gitea issue number AND the #2704
+   * giteaIssueError fallback) with nothing logging it.
+   */
+  it('retries the row lookup once and succeeds if the row shows up on the second query (#2718)', async () => {
+    const row = { row_id: 'row-abc', row_data: { id: 't1', stage: 'todo', scope_key: 'a::b', title: 'x' } }
+    let queryCalls = 0
+    const fn = vi.fn(async (url: string, init?: any) => {
+      const u = String(url)
+      if (u.endsWith('/query') && init?.method === 'POST') {
+        queryCalls++
+        const data = queryCalls === 1 ? [] : [row]
+        return { ok: true, status: 200, json: async () => ({ data }), text: async () => '' } as any
+      }
+      if (/\/rows\/row-abc$/.test(u) && init?.method === 'PUT') {
+        return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => '' } as any
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => '' } as any
+    })
+    vi.stubGlobal('fetch', fn)
+
+    const ok = await updateTask('a::b', 't1', { giteaIssueNumber: 42 })
+
+    expect(ok).toBe(true)
+    expect(queryCalls).toBe(2)
+    const putCall = fn.mock.calls.find((c) => /\/rows\/row-abc$/.test(String(c[0])))!
+    expect(JSON.parse(putCall[1].body).row_data.gitea_issue_number).toBe(42)
+  })
+
+  it('logs (does not silently discard) a row-not-found miss that persists across the retry (#2718)', async () => {
+    mockUpdateFlow({ existingRow: null })
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    expect(await updateTask('a::b', 't1', { giteaIssueError: 'no-git-org' })).toBe(false)
+
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('no row found for id=t1 scopeKey=a::b after retry'),
+      expect.anything(),
+    )
+  })
+
   it('returns false (never throws) when the PUT itself fails', async () => {
     mockUpdateFlow({
       existingRow: { row_id: 'row-abc', row_data: { id: 't1', stage: 'todo', scope_key: 'a::b' } },
