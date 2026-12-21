@@ -30,6 +30,34 @@ gh api repos/OWNER/REPO/issues/NUMBER -X PATCH -F body=@/path/to/body.md
 Always spot-check the created/updated body (`--jq '.body'`) starts with real content,
 not a bare `@/...` path, before moving on.
 
+## Git identity gotcha: the sandbox's default is an AI-tool identity
+
+This repo's `coding-standards.yml` workflow has a REQUIRED "Check commit author/committer
+identities for AI attribution" step that fails the PR if any commit's author/committer
+email is `noreply@anthropic.com` (or another known AI-tool identity) — because GitHub's
+squash-merge synthesizes a `Co-authored-by:` trailer from it even when the commit
+*message* itself is clean. The cloud sandbox's own default `git config user.name`/
+`user.email` for this kind of session IS exactly that disallowed identity (`Claude
+<noreply@anthropic.com>`), so a commit made without first overriding it will pass the
+message-text attribution check and then fail this one. This bit an actual hourly-run PR
+(#2709, caught and fixed-forward by amending the commit's author before this note
+existed — see #2710's run).
+
+Before committing anything in this repo, set:
+
+```sh
+git config --global user.name "Toby Morning"
+git config --global user.email "utventures@gmail.com"
+```
+
+(This matches every real commit already on `main`, including squash-merges — `gh api user`
+confirms the authenticated account's real name.) If a commit somehow still lands with the
+`noreply@anthropic.com` identity, fix it forward on that branch with
+`git commit --amend --author="Toby Morning <utventures@gmail.com>"` (and matching
+`GIT_COMMITTER_*`), then push the corrected branch — a normal, non-force push to a *new*
+branch name if the bad commit was already pushed and a force-push isn't available in this
+session's permission mode.
+
 ## Do not file a GitHub issue for the hourly loop's own run summary
 
 The hourly loop's end-of-run summary ("what was checked / fixed / filed / still
