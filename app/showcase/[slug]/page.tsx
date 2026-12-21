@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation'
 import Link from 'next/link'
 import { SEED_SHOWCASE, SHOWCASE_CATEGORIES } from '@/lib/showcase-data'
 import { getDynamicShowcase } from '@/lib/showcase-store'
+import { safeJsonLdString } from '@/lib/json-ld-safe'
 
 interface Props {
   params: Promise<{ slug: string }>
@@ -199,7 +200,10 @@ export default async function ShowcaseDetailPage({ params }: Props) {
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{
-          __html: JSON.stringify({
+          // #2714 — name/description come straight from the founder's own,
+          // unmoderated prompt text, so a plain JSON.stringify() here is a
+          // stored-XSS vector (`</script>` breaks out of this element).
+          __html: safeJsonLdString({
             '@context': 'https://schema.org',
             // Product (not SoftwareApplication) — that type requires a star
             // rating for Google Rich Results eligibility, and we never
