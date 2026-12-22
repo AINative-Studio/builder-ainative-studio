@@ -481,11 +481,50 @@ function stripBareNamedExports(code: string): string {
   })
 }
 
+/**
+ * Real, live bug (coppice, 2026-12-22): `import Button from "./ui/Button";
+ * // Assuming Button is a custom component` — a model's own documentation
+ * comment on the SAME line as the import. Every import-stripping regex
+ * below is line-anchored (`;?\s*$`) so it can run safely through
+ * safeReplace's masked-span equality check, but `\s*` only matches
+ * whitespace — the comment text after the `;` is not whitespace, so none of
+ * those regexes' `$` anchor was ever satisfiable on this real line. The
+ * import survived every strip pass untouched and landed in the flattened
+ * single-script bundle as a literal `import ... from "./ui/Button";`
+ * statement — invalid inside the non-module `<script>` tag the preview
+ * route serves single-file/flattened apps through, hard-failing coppice's
+ * live `/build/coppice` render ("This build needs another pass").
+ *
+ * Widening the stripping regexes themselves to swallow a trailing comment
+ * would widen what safeReplace's masked-span check accepts too — a real
+ * match would then legitimately differ from its mask in the comment
+ * suffix, which that check can't tell apart from a decoy straddling into a
+ * comment (its whole purpose). Safer to strip a same-line trailing `//`
+ * comment off any REAL import statement BEFORE the existing `;?\s*$`-
+ * anchored regexes run, so their anchors see a clean end-of-line exactly as
+ * they already expect. Only the import-statement portion (before the
+ * comment) is checked against the mask for safety — the comment suffix is
+ * EXPECTED to differ under masking (that's what makes it a comment), so it
+ * must not disqualify the match the way it would under safeReplace's own
+ * all-or-nothing equality check.
+ */
+function stripTrailingImportComments(code: string): string {
+  const masked = maskStringsAndComments(code)
+  return code.replace(
+    /^(\s*import\s+[^\n]*?from\s*['"][^'"]+['"];?)[ \t]*\/\/[^\n]*$/gm,
+    (full: string, importPart: string, offset: number) => {
+      const importSpan = masked.slice(offset, offset + importPart.length)
+      if (importSpan !== importPart) return full
+      return importPart
+    },
+  )
+}
+
 function stripImportsAndExports(code: string, fallbackName = 'DefaultComponent'): string {
   const stubs: string[] = []
   const stubbed = new Set<string>()
 
-  const named = nameAnonymousDefaultExport(stripBareNamedExports(code), fallbackName)
+  const named = nameAnonymousDefaultExport(stripBareNamedExports(stripTrailingImportComments(code)), fallbackName)
 
   // #1529: this only matched an import with a `{...}` named clause — a BARE
   // default-only import from a non-backed external package (`import Modal

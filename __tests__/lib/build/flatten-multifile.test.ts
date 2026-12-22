@@ -178,6 +178,37 @@ describe('flatten-multifile (#308)', () => {
     expect(() => babelParse(out, { sourceType: 'module', plugins: ['jsx', 'typescript'] })).not.toThrow()
   })
 
+  it('real live bug (coppice, 2026-12-22): a local import with a trailing same-line comment is fully stripped, not left as a literal import statement', () => {
+    // `import Button from "./ui/Button"; // Assuming Button is a custom
+    // component` — every import-stripping regex in this file is
+    // line-anchored (`;?\s*$`), so the trailing comment text (not
+    // whitespace) stopped the `$` anchor from ever matching. The import
+    // line survived untouched into the flattened single-script bundle,
+    // which is invalid inside the non-module <script> tag the preview
+    // route serves these through — this hard-failed coppice's live
+    // /build/coppice render with "Unexpected token".
+    const raw = [
+      '// --- FILE: src/App.tsx ---',
+      "import HeroSection from './components/HeroSection'",
+      'export default function App(){ return (<div><HeroSection/></div>) }',
+      '// --- FILE: src/components/HeroSection.tsx ---',
+      'import React from \'react\';',
+      'import Button from "./ui/Button"; // Assuming Button is a custom component',
+      'export default function HeroSection(){ return <Button>Get Early Access</Button> }',
+      '// --- FILE: src/ui/Button.tsx ---',
+      "import React from 'react';",
+      'export default function Button({ children }: any){ return <button>{children}</button> }',
+    ].join('\n')
+    const out = flattenMultiFile(raw)
+    // no leftover import statement of any kind (module-syntax, invalid in a script)
+    expect(out).not.toMatch(/^\s*import\s/m)
+    expect(out).toContain('function Button')
+    expect(out).toContain('function HeroSection')
+    expect(() =>
+      babelParse(out, { sourceType: 'script', plugins: ['jsx', 'typescript'] }),
+    ).not.toThrow()
+  })
+
   it('#1529: stubs a bare default-only external import even when App has NO local siblings (single-file-render early-exit path)', () => {
     // A distinct code path from the above: when App imports no local
     // siblings at all, flattenMultiFile() takes an early "single-file
