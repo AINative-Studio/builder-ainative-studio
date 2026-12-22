@@ -21,6 +21,7 @@ import type { FounderScopedPrimitive } from '@/lib/build/primitive-credentials'
 // file directly) so this extraction is not a breaking change for callers.
 import { mintPreviewDbToken, mintPreviewPrimitiveTokens, FOUNDER_SCOPED_PRIMITIVES } from '@/lib/build/preview-tokens'
 import { findMatchingBrace } from '@/lib/build/bracket-scanner'
+import { isScaffoldApp } from '@/lib/agent/worktree-manager'
 export { mintPreviewPrimitiveTokens, FOUNDER_SCOPED_PRIMITIVES }
 // Sucrase removed — builds were failing. Using client-side Babel.
 // The key fix is using models that produce COMPLETE code (not maverick 512-tok)
@@ -189,6 +190,28 @@ export async function GET(
 
   let content = getPreview(id)
 
+  // SCAFFOLD-SERVING GATE: the per-process cache can hold the unedited agent
+  // seed scaffold (#348's isScaffoldApp — the agent died/timed out before
+  // ever replacing src/App.tsx) as if it were real, deployable content. #348
+  // already blocks this from being marked READY (lib/build/ready-gate.ts's
+  // checkAppReady), but that gate runs at generation/retry-decision time only
+  // — this SERVING route never re-checked what it actually renders, so once
+  // the scaffold lands in the cache it is served forever: a real visitor's
+  // browser (and the public showcase) gets a permanently static "Preparing
+  // your app…" page with no error, no retry, no regenerate affordance.
+  // Confirmed live (2026-12-22): simple-static-html-page-mz9KOM
+  // (mz9KOMxkHVwN7xszTV3pC) and a-tiny-todo-app-je9g0P
+  // (je9g0Pbnge8SW2isBkYZS) — both on the single-file preview path (no
+  // durable `files` map), both zero backlog tasks ever created, both stuck
+  // on the literal `__CODY_UNEDITED_SCAFFOLD__` stub indefinitely. Discard it
+  // here so the existing, already-tested retry/terminal-page logic below
+  // takes over instead — the same path checkSingleFilePreviewHealth already
+  // recognizes as `retries-exhausted`, with a working Regenerate button.
+  if (content && isScaffoldApp(content)) {
+    console.warn(`[Preview] Discarding unedited scaffold content for ID: ${id} — treating as not-yet-generated`)
+    content = undefined
+  }
+
   // #1994/#2153 — the structured `files` map (Sandpack's and
   // /api/generation/{id}/files's source of truth) can hold a correct
   // generation while the SEPARATE `generatedCode` text blob below it has
@@ -269,7 +292,7 @@ export async function GET(
       // hooks-on-window / newline fixes) serves the OLD broken HTML forever, so
       // old previews render blank even though the renderer is now fixed. Only
       // fall back to ssrHtml if there is no code to re-render.
-      if (gen?.generatedCode) {
+      if (gen?.generatedCode && !isScaffoldApp(gen.generatedCode)) {
         content = gen.generatedCode
         // Real bug found live (Meridian, 2026-09-10): this repopulate call
         // used to pass only (id, content) — designSystemId was silently
@@ -281,7 +304,14 @@ export async function GET(
         // Passed through so a cross-replica restore stays design-system-correct.
         storePreview(id, content, undefined, { designSystemId: gen.designSystemId })
         console.log(`[Preview] Restored code from ZeroDB for ID: ${id} (re-rendering with current template)${gen.designSystemId ? `, design system: ${gen.designSystemId}` : ''}`)
-      } else if (gen?.ssrHtml) {
+      } else if (gen?.generatedCode) {
+        // SCAFFOLD-SERVING GATE (see the getPreview() cache check above) —
+        // the durable ZeroDB copy is also the unedited seed. Don't restore
+        // it as `content`; fall through to the ssrHtml check below, and if
+        // that's empty too, the retry/terminal-page logic further down.
+        console.warn(`[Preview] ZeroDB generatedCode for ID: ${id} is the unedited scaffold — refusing to serve it as the real app`)
+      }
+      if (!content && gen?.ssrHtml) {
         console.log(`[Preview] No code — serving SSR HTML from ZeroDB for ID: ${id}`)
         return new Response(gen.ssrHtml.replace(/<head([^>]*)>/i, `<head$1>${dbTokenShim(dbToken, primitiveTokens, id)}`), {
           headers: {
