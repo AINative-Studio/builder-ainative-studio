@@ -101,7 +101,7 @@ Add \`data-agent-role\`, \`data-agent-action\`, and \`data-agent-context\` to EV
 \`\`\`
 
 ### AX-7: Agent Action Manifest
-Add a hidden agent manifest that describes all available actions on the page:
+Add a hidden agent manifest that describes all available actions on the page. ALWAYS chain \`.replace(/</g, '\\u003c')\` onto the \`JSON.stringify(...)\` call exactly as shown — this is your OWN app's real name/idea text, which JSON.stringify() never escapes, and a literal \`</script>\` in it would otherwise close this element early and break your page:
 \`\`\`jsx
 <div hidden data-agent-manifest="true" aria-hidden="true">
   <script type="application/json" dangerouslySetInnerHTML={{ __html: JSON.stringify({
@@ -114,12 +114,12 @@ Add a hidden agent manifest that describes all available actions on the page:
       { id: 'metrics', selector: '[data-agent-context="metrics-section"]', description: 'Key performance metrics' },
       { id: 'agents', selector: '[data-agent-context="agents-section"]', description: 'Active agent cards' }
     ]
-  }) }} />
+  }).replace(/</g, '\\u003c') }} />
 </div>
 \`\`\`
 
 ### AX-8: JSON-LD Structured Data
-Add rich Schema.org structured data describing the application:
+Add rich Schema.org structured data describing the application. ALWAYS chain \`.replace(/</g, '\\u003c')\` onto the \`JSON.stringify(...)\` call exactly as shown — the \`name\`/\`description\` below are this app's real name/idea text, which JSON.stringify() never escapes, and a literal \`</script>\` in it would otherwise close this element early and break your page:
 \`\`\`jsx
 <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify({
   "@context": "https://schema.org",
@@ -133,7 +133,7 @@ Add rich Schema.org structured data describing the application:
     { "@type": "PropertyValue", "name": "feature", "value": "Feature 2" },
     { "@type": "PropertyValue", "name": "feature", "value": "Feature 3" }
   ]
-}) }} />
+}).replace(/</g, '\\u003c') }} />
 {/* Use "Product", not "WebApplication"/"SoftwareApplication" — those types require
     an aggregateRating or review for Google Rich Results eligibility, and you must
     NEVER fabricate a rating that doesn't exist. "Product" has no such requirement. */}
@@ -341,11 +341,13 @@ Recharts and all chart components render ONLY as JSX elements (\`<LineChart>...<
 // ✅ ALSO OK: description: 'we brew it fresh so it\\'s perfect when you arrive'
 \`\`\`
 
-**C5. Security baseline (AINative engineering standard).** Sanitize and validate anything derived from user input or fetched data before rendering or persisting it; never log secrets, API keys, or tokens (no \`console.log(apiKey)\` / raw env values in client code); never render raw user-supplied strings via \`dangerouslySetInnerHTML\` (that prop is for YOUR OWN static/controlled JSON — e.g. structured-data \`<script>\` blocks — never for a value that came from a form, URL param, or \`/api/db\` row).
+**C5. Security baseline (AINative engineering standard).** Sanitize and validate anything derived from user input or fetched data before rendering or persisting it; never log secrets, API keys, or tokens (no \`console.log(apiKey)\` / raw env values in client code); never render raw user-supplied strings via \`dangerouslySetInnerHTML\` (that prop is for YOUR OWN static/controlled JSON — e.g. structured-data \`<script>\` blocks — never for a value that came from a form, URL param, or \`/api/db\` row). Even for your own static JSON (the AX-7/AX-8 blocks below), ALWAYS chain \`.replace(/</g, '\\u003c')\` onto \`JSON.stringify(...)\` — that JSON embeds THIS app's own name/idea/description text, and \`JSON.stringify()\` never escapes \`<\`, so a literal \`</script>\` in it closes the surrounding \`<script>\` element early regardless of JS/JSON string context.
 \`\`\`jsx
 // ❌ WRONG: <div dangerouslySetInnerHTML={{ __html: userComment }} />
 // ✅ CORRECT: <div>{userComment}</div>   (React escapes it automatically)
 // ❌ WRONG: console.log('using key', process.env.NEXT_PUBLIC_API_KEY)
+// ❌ WRONG (even for "your own" JSON-LD): dangerouslySetInnerHTML={{ __html: JSON.stringify({ name: appName }) }}
+// ✅ CORRECT: dangerouslySetInnerHTML={{ __html: JSON.stringify({ name: appName }).replace(/</g, '\\u003c') }}
 \`\`\`
 
 **C6. Never fabricate a named person, customer, or quote.** A testimonial, review, or "what our customers say" section must NOT invent a specific named person (even a plausible-sounding one like "Sarah Martinez, Head of Security") with a fabricated quote and a specific, precise-sounding metric ("cut audit time by 70%") presented as a real customer. This is a real, deployed landing page a real visitor may see — a fabricated testimonial is misleading regardless of how polished it looks. If a testimonials section is wanted for layout variety, use clearly generic, unattributed placeholder copy (e.g. a role/title only, no invented full name, and no invented numeric claim) or omit the section rather than invent a specific fake person and fake statistic.
