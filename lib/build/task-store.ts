@@ -942,9 +942,30 @@ export async function updateTask(
     // floor (e.g. a genuinely-completed task staying "todo"/"in_progress"
     // forever in the founder's own Tasks panel). Pages the same way
     // listTasksForCompany now does.
-    const rows: any[] = await fetchTaskRowsPaged({ scope_key: scopeKey })
-    const row = rows.find((r) => r?.row_data?.id === id)
-    if (!row?.row_id) return false
+    let rows: any[] = await fetchTaskRowsPaged({ scope_key: scopeKey })
+    let row = rows.find((r) => r?.row_data?.id === id)
+    // #2718 — confirmed live on real post-deploy data: a row created
+    // moments ago by the SAME decomposition burst that's about to patch it
+    // (e.g. task-splitter.ts filing several sibling children in a tight
+    // loop, each immediately followed by its own full-scope re-fetch) can
+    // still miss the scan above — consistent with #2312's finding that the
+    // `/query` endpoint gives no ordering guarantee at all, i.e. two calls
+    // against the same scope can return different row sets even with no
+    // real replication delay. One independent re-query catches exactly that
+    // transient miss without masking a genuinely nonexistent id (a second
+    // miss still returns false below, now logged rather than silently
+    // discarded by every call site).
+    if (!row?.row_id) {
+      rows = await fetchTaskRowsPaged({ scope_key: scopeKey })
+      row = rows.find((r) => r?.row_data?.id === id)
+    }
+    if (!row?.row_id) {
+      console.warn(
+        `[task-store] updateTask: no row found for id=${id} scopeKey=${scopeKey} after retry — patch dropped:`,
+        Object.keys(patchFields),
+      )
+      return false
+    }
     const merged = { ...row.row_data, ...patchFields }
     const updated = await zerodbRequest(
       'PUT',
