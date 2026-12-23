@@ -437,15 +437,60 @@ function hasNoOpCtaButton(code: string): boolean {
     const i = findTagClose(code, attrsStart)
     if (i === -1) continue // unterminated tag
     const attrs = code.slice(attrsStart, i)
-    const rest = code.slice(i + 1, i + 1 + 60 + tagName.length + 3)
-    const textMatch = rest.match(new RegExp(`^([^<]{0,60})<\\/${tagName}>`, 'i'))
+    // Window widened from 69 to 400 chars, and the close-tag pattern now
+    // tolerates zero or more trailing self-closing icon elements between the
+    // text and `</tagName>` -- real, live bug (found this run, "yani"): a
+    // data-driven pricing card renders `<button>{tier.cta}\n  <ArrowRight
+    // size={16} />\n</button>`. The OLD anchored `^([^<]{0,60})<\/tagName>`
+    // pattern never matched at all here -- `<ArrowRight` is a second `<`
+    // inside the 60-char text window, so textMatch was null and the button
+    // was skipped entirely, regardless of what its text said. Deep JSX
+    // indentation (16+ spaces per nesting level in real generated code) also
+    // meant the old 69-char rest window didn't even reach the closing tag.
+    const rest = code.slice(i + 1, i + 1 + 400)
+    const textMatch = rest.match(
+      new RegExp(`^([^<]{0,80})((?:\\s*<[A-Za-z][\\w.]*\\b[^<>]*\\/>\\s*)*)<\\/${tagName}>`, 'i')
+    )
     if (!textMatch) continue
-    const text = textMatch[1]
-    if (!CTA_BUTTON_TEXT.test(text)) continue
+    const text = textMatch[1].trim()
+    // Same bug, other half: the text itself is a JSX expression referencing a
+    // data array entry (`{tier.cta}`), not a literal CTA phrase -- CTA_BUTTON_
+    // TEXT can never match the literal string "{tier.cta}". Resolve it against
+    // every string literal assigned to that same key/identifier anywhere else
+    // in the file (a `cta: 'Get Early Access'` entry in the tiers array that
+    // produced this button); ANY one of them being CTA-shaped is enough to
+    // warrant the same no-op check as literal button text, since a data-driven
+    // pricing/feature list renders the SAME button markup for every entry.
+    const isCtaText = CTA_BUTTON_TEXT.test(text) || resolveJsxExpressionLiterals(code, text).some((v) => CTA_BUTTON_TEXT.test(v))
+    if (!isCtaText) continue
     const hasHandler = /onClick=|href=/.test(attrs)
     if (!hasHandler) return true
   }
   return false
+}
+
+/**
+ * Resolves a `{ident.prop}` or `{ident}` JSX expression's real string value(s)
+ * by finding `prop: '...'` (object/array-literal key) or `const ident = '...'`
+ * assignments anywhere else in the same file. Returns every literal string
+ * found for that key/identifier -- a data-driven CTA array (e.g. pricing
+ * tiers) has one entry per tier, so this deliberately returns ALL of them
+ * rather than just the first match. Returns [] for anything that isn't a
+ * bare `{identifier}`/`{identifier.property}` expression (e.g. a ternary or
+ * a function call) -- conservative by design, same as the rest of this file.
+ */
+function resolveJsxExpressionLiterals(code: string, expr: string): string[] {
+  const propMatch = /^\{\s*[A-Za-z_$][\w$]*\.([A-Za-z_$][\w$]*)\s*\}$/.exec(expr)
+  const identMatch = !propMatch ? /^\{\s*([A-Za-z_$][\w$]*)\s*\}$/.exec(expr) : null
+  const key = propMatch?.[1] ?? identMatch?.[1]
+  if (!key) return []
+  const literalRe = propMatch
+    ? new RegExp(`\\b${key}\\s*:\\s*['"\`]([^'"\`]*)['"\`]`, 'g')
+    : new RegExp(`\\b(?:const|let|var)\\s+${key}\\s*=\\s*['"\`]([^'"\`]*)['"\`]`, 'g')
+  const out: string[] = []
+  let m: RegExpExecArray | null
+  while ((m = literalRe.exec(code))) out.push(m[1])
+  return out
 }
 
 /**
