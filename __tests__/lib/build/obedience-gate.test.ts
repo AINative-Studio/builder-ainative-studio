@@ -1002,6 +1002,86 @@ function App(){
     expect(hasFakeButtonGap(code)).toBe(false)
   })
 
+  // Real, live bug found this run (#2730, "yani"): a data-driven pricing card
+  // renders each tier's CTA via `{tier.cta}` (a JSX expression, not literal
+  // text) immediately followed by a trailing icon element before the closing
+  // tag. BOTH halves defeated the old check: the literal source text inside
+  // the tag is "{tier.cta}", which CTA_BUTTON_TEXT can never match, AND the
+  // old `^([^<]{0,60})<\/button>` pattern required the closing tag to follow
+  // the text immediately — the `<ArrowRight ... />` icon's own `<` broke the
+  // match before it ever got that far. Three real "Get Early Access" buttons
+  // on yani's live /build/ page (one per pricing tier) were completely
+  // invisible to this gate as a result — zero backlog task was ever created
+  // for a founder-facing CTA that does genuinely nothing when clicked.
+  const NO_OP_DATA_DRIVEN_CTA_WITH_TRAILING_ICON = `
+function Pricing(){
+  const tiers = [
+    { name: 'Explorer', cta: 'Get Started' },
+    { name: 'Innovator', cta: 'Get Early Access' },
+  ]
+  return (
+    <div>
+      {tiers.map((tier) => (
+        <div key={tier.name}>
+          <button className="w-full rounded-full">
+            {tier.cta}
+            <ArrowRight size={16} />
+          </button>
+        </div>
+      ))}
+    </div>
+  )
+}`
+
+  it('THE BUG (#2730, yani): flags a data-driven CTA button ({tier.cta}) with a trailing icon element and no handler', () => {
+    expect(hasFakeButtonGap(NO_OP_DATA_DRIVEN_CTA_WITH_TRAILING_ICON)).toBe(true)
+  })
+
+  it('does NOT flag the same data-driven/trailing-icon shape once a real onClick is wired (#2730)', () => {
+    const code = `
+function Pricing(){
+  const tiers = [{ name: 'Innovator', cta: 'Get Early Access' }]
+  const handleSelect = (name) => fetch('/api/db/checkout', { method: 'POST', body: JSON.stringify({ name }) })
+  return (
+    <div>
+      {tiers.map((tier) => (
+        <button key={tier.name} onClick={() => handleSelect(tier.name)}>
+          {tier.cta}
+          <ArrowRight size={16} />
+        </button>
+      ))}
+    </div>
+  )
+}`
+    expect(hasFakeButtonGap(code)).toBe(false)
+  })
+
+  it('does NOT flag a data-driven button whose resolved text is not CTA-shaped (#2730, no false positive)', () => {
+    const code = `
+function Features(){
+  const items = [{ name: 'Speed', cta: 'Learn more' }]
+  return (
+    <div>
+      {items.map((item) => (
+        <button key={item.name}>
+          {item.cta}
+          <ArrowRight size={16} />
+        </button>
+      ))}
+    </div>
+  )
+}`
+    expect(hasFakeButtonGap(code)).toBe(false)
+  })
+
+  it('still flags a plain literal no-op CTA followed by a trailing icon, no data-array involved (#2730)', () => {
+    const code = `
+function App(){
+  return (<button className="btn">Get Early Access<ArrowRight size={16} /></button>)
+}`
+    expect(hasFakeButtonGap(code)).toBe(true)
+  })
+
   // Same nested-paren regex-anti-pattern bug class as #1609/#1611/#1615/
   // #1617/#1619/#1621/#1623: a flat `\([^)]*\)` can't cross a `)` INSIDE
   // the span it's matching.
