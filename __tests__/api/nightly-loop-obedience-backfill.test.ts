@@ -35,6 +35,7 @@ const h = vi.hoisted(() => ({
   runMediaRoutines: vi.fn(),
   runTaskResolutions: vi.fn(),
   runObedienceBackfillSweep: vi.fn(),
+  runGiteaIssueBackfillSweep: vi.fn(),
   resolveApp: vi.fn(),
   runNightlyCommsOutreach: vi.fn(),
   createTask: vi.fn(),
@@ -61,6 +62,7 @@ vi.mock('@/lib/build/document-store', () => ({
 vi.mock('@/lib/build/media-routine', () => ({ runMediaRoutines: h.runMediaRoutines }))
 vi.mock('@/lib/build/task-resolution-loop', () => ({ runTaskResolutions: h.runTaskResolutions }))
 vi.mock('@/lib/build/obedience-backfill', () => ({ runObedienceBackfillSweep: h.runObedienceBackfillSweep }))
+vi.mock('@/lib/build/gitea-issue-backfill', () => ({ runGiteaIssueBackfillSweep: h.runGiteaIssueBackfillSweep }))
 vi.mock('@/lib/build/task-store', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/build/task-store')>()
   return { ...actual, createTask: h.createTask, listTasks: h.listTasks, updateTask: h.updateTask }
@@ -112,6 +114,9 @@ describe('GET /api/build/nightly-loop — recurring obedience-gate backfill', ()
     h.runTaskResolutions.mockResolvedValue({ attempted: 0, completed: 0 })
     h.runObedienceBackfillSweep.mockResolvedValue({
       ok: true, dryRun: false, registryOk: true, checked: 0, gapsFound: 0, tasksFiled: 0, failed: 0, byDisposition: {}, results: [],
+    })
+    h.runGiteaIssueBackfillSweep.mockResolvedValue({
+      ok: true, dryRun: false, registryOk: true, checked: 0, gapsFound: 0, issuesOpened: 0, failed: 0, byDisposition: {}, results: [],
     })
     h.resolveApp.mockResolvedValue(null)
     h.runNightlyCommsOutreach.mockResolvedValue({ status: 'skipped', reason: 'no_genuine_update' })
