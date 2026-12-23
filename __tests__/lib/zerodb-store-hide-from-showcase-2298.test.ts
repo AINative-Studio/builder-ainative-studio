@@ -124,6 +124,29 @@ describe('hideFromShowcase (#2298 showcase cleanup)', () => {
     expect(result).toBe(false)
   })
 
+  it('dry run reports the row count but never PUTs anything (no caller in this repo invokes hideFromShowcase automatically, so a CLI needs a safe preview)', async () => {
+    const { hideFromShowcase } = await import('@/lib/zerodb-store')
+    const rowA = { row_id: 'row-a', row_data: { chat_id: 'Zx--3qWIxcFcvV-pQWChf', is_showcase: true } }
+    const rowB = { row_id: 'row-b', row_data: { chat_id: 'Zx--3qWIxcFcvV-pQWChf', is_showcase: true } }
+    fetchMock.mockResolvedValueOnce(okResponse({ data: [rowA, rowB] }))
+
+    const result = await hideFromShowcase('Zx--3qWIxcFcvV-pQWChf', { dryRun: true })
+
+    expect(result).toBe(true)
+    // Only the GET ran — no PUT, so nothing was actually hidden.
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('dry run still reports failure when no row matches the chatId', async () => {
+    const { hideFromShowcase } = await import('@/lib/zerodb-store')
+    fetchMock.mockResolvedValueOnce(okResponse({ data: [] }))
+
+    const result = await hideFromShowcase('nonexistent-chat-id', { dryRun: true })
+
+    expect(result).toBe(false)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
   it('clears the generations cache after a successful hide, so the next list reflects it', async () => {
     const { hideFromShowcase, listGenerations } = await import('@/lib/zerodb-store')
 
