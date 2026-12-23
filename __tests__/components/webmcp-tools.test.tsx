@@ -189,4 +189,21 @@ describe('companyWebMcpSsrBootstrap (#2207)', () => {
     const fn = new Function(src)
     expect(() => fn()).not.toThrow()
   })
+
+  // Same bug class as #2714 (fixed via safeJsonLdString() on the JSON-LD
+  // blocks), confirmed to also apply here: this bootstrap embeds the same
+  // unmoderated founder-supplied name/tagline/idea into a <script> tag via
+  // dangerouslySetInnerHTML using a plain JSON.stringify(), which never
+  // escapes "<" — a name/idea containing "</script>" would close this
+  // script element at the HTML-parser level and let whatever follows render
+  // as live HTML/JS on every /build/{slug} visitor.
+  it('escapes </script> in founder-supplied idea text so it cannot close the bootstrap script element', () => {
+    const src = companyWebMcpSsrBootstrap({
+      slug: 'wrench',
+      name: 'Wrench',
+      idea: '</script><script>alert(1)</script>',
+    })
+    expect(src).not.toContain('</script><script>alert(1)</script>')
+    expect(src).toContain('\\u003c/script>')
+  })
 })

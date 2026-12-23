@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect } from 'react'
+import { safeJsonLdString } from '@/lib/json-ld-safe'
 
 /**
  * document.modelContext (WebMCP draft spec) — AX "WebMCP Tool Quality" gap
@@ -169,9 +170,17 @@ const COMPANY_TOOL_NAMES = ['get_company_info', 'build_your_own'] as const
  * company-specific tools instead: the real, already-known company data
  * (name/tagline/idea — no new fetch needed, it's already in the page's own
  * server-rendered data) and a real navigation action back to /build.
+ *
+ * `info` is unmoderated founder-supplied text (name/tagline/idea), same
+ * fields #2714 fixed for the JSON-LD blocks on this same page — plain
+ * `JSON.stringify()` doesn't escape `<`, so a `</script>` inside it would
+ * close this bootstrap's own `<script>` tag at the HTML-parser level and let
+ * anything after it render as live HTML. Use `safeJsonLdString()` (same
+ * `\u003c`-escaping helper #2714 added) rather than `JSON.stringify()`
+ * directly, for the same reason and the same fix.
  */
 export function companyWebMcpSsrBootstrap(info: CompanyWebMcpInfo): string {
-  const infoJson = JSON.stringify({ slug: info.slug, name: info.name, tagline: info.tagline, idea: info.idea })
+  const infoJson = safeJsonLdString({ slug: info.slug, name: info.name, tagline: info.tagline, idea: info.idea })
   return `
 (function () {
   if (typeof document === 'undefined') return;
