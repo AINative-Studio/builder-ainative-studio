@@ -1393,12 +1393,14 @@ export function buildObediencePrompt(idea: string, result: ObedienceResult): str
   if (result.axManifestGap) {
     parts.push(
       '8) ADD A HIDDEN AGENT ACTION MANIFEST — a hidden block listing the page\'s real interactive elements, so an',
-      '   agent can discover what it can do without guessing at the DOM:',
+      '   agent can discover what it can do without guessing at the DOM. ALWAYS chain .replace(/</g, \'\\u003c\')',
+      '   onto the JSON.stringify(...) call exactly as shown — JSON.stringify() never escapes "<", and this JSON',
+      '   embeds this page\'s own text, so a literal </script> in it would otherwise close this element early:',
       '   <div hidden data-agent-manifest="true" aria-hidden="true">',
       '     <script type="application/json" dangerouslySetInnerHTML={{ __html: JSON.stringify({',
       '       actions: [{ id: "add", type: "button", selector: \'[data-agent-action="add"]\', description: "Add a new item" }],',
       '       sections: [{ id: "list", selector: \'[data-agent-context="items-list"]\', description: "The main list" }]',
-      '     }) }} />',
+      '     }).replace(/</g, \'\\u003c\') }} />',
       '   </div>',
       '   List the app\'s REAL actions/sections, not the example above verbatim.',
       '',
@@ -1406,11 +1408,14 @@ export function buildObediencePrompt(idea: string, result: ObedienceResult): str
   }
   if (result.axJsonLdGap) {
     parts.push(
-      '9) ADD JSON-LD STRUCTURED DATA — a hidden Schema.org block describing what this app is:',
+      '9) ADD JSON-LD STRUCTURED DATA — a hidden Schema.org block describing what this app is. ALWAYS chain',
+      '   .replace(/</g, \'\\u003c\') onto the JSON.stringify(...) call exactly as shown — the name/description below',
+      '   are this app\'s own real text, which JSON.stringify() never escapes, and a literal </script> in them',
+      '   would otherwise close this element early:',
       '   <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify({',
       '     "@context": "https://schema.org", "@type": "SoftwareApplication",',
       '     "name": "{App Name}", "description": "{one-line description}"',
-      '   }) }} />',
+      '   }).replace(/</g, \'\\u003c\') }} />',
       '',
     )
   }

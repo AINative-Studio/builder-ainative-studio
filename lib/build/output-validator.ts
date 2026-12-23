@@ -124,17 +124,36 @@ function findTagClose(code: string, attrsStart: number): number {
 
 /**
  * A literal/static argument is safe: a plain string literal, or a call to
- * JSON.stringify(...) on an inline object literal (the JSON-LD pattern the AX
- * rubric itself prescribes, AX-8). Anything referencing a variable, prop,
- * state, or fetch result is flagged.
+ * JSON.stringify(...) on an inline object literal WITH its `<` escaped (the
+ * JSON-LD/agent-manifest pattern AX-7/AX-8 prescribe). Anything referencing
+ * a variable, prop, state, or fetch result is flagged — and so, now, is a
+ * BARE JSON.stringify({...}) with no escape chained onto it.
+ *
+ * That last part used to be unconditionally trusted as "static" because the
+ * object literal itself contains no variable reference. But AX-7/AX-8's own
+ * prescribed pattern bakes a founder's own, unmoderated company name/idea/
+ * description straight into that literal's string values as plain text —
+ * and JSON.stringify() never escapes `<`. The HTML tokenizer closes a
+ * <script> element on a literal `</script>` regardless of JS/JSON string
+ * context, so founder text containing `</script>` breaks out of the
+ * surrounding script tag and executes as live HTML/JS on that company's own
+ * public page. Confirmed present, unescaped, in a live multi-company sample
+ * sourced from professional-prompt.ts's own AX-7/AX-8 examples — this rule
+ * was whitelisting the exact vulnerability class #2714/#2716 fixed on the
+ * platform's own JSON-LD call sites (lib/json-ld-safe.ts's
+ * safeJsonLdString()). Requiring the same `.replace(/</g, ...)` escape
+ * chained onto the call makes this rule actually catch what it was written
+ * to let through.
  */
 function isStaticHtmlArg(arg: string): boolean {
   const trimmed = arg.trim()
   // Plain string/template literal with no interpolation.
   if (/^(['"])(?:(?!\1).)*\1$/.test(trimmed)) return true
   if (/^`(?:[^`$]|\$(?!\{))*`$/.test(trimmed)) return true
-  // JSON.stringify(<object literal>) — the JSON-LD structured-data pattern.
-  if (/^JSON\.stringify\(\s*\{/.test(trimmed)) return true
+  // JSON.stringify(<object literal>) chained with a `<`-escaping .replace()
+  // — the safe JSON-LD/agent-manifest pattern. A bare call with no escape
+  // falls through to the `return false` below (see doc comment above).
+  if (/^JSON\.stringify\(\s*\{/.test(trimmed) && /\.replace\(\s*\/<[^/]*\/g/.test(trimmed)) return true
   return false
 }
 

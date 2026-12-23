@@ -39,8 +39,19 @@ describe('findUnsafeDangerousHtml', () => {
     expect(findUnsafeDangerousHtml(code)).toEqual([])
   })
 
-  it('does not flag JSON.stringify(objectLiteral) — the JSON-LD pattern', () => {
+  it('flags a bare JSON.stringify(objectLiteral) with no `<`-escape — the live stored-XSS gap', () => {
+    // AX-7/AX-8 bake a founder's own, unmoderated name/idea/description
+    // straight into this literal's string values. JSON.stringify() never
+    // escapes `<`, so a value containing `</script>` breaks the HTML
+    // tokenizer out of this element regardless of JS/JSON string context —
+    // the same vulnerability class #2714/#2716 fixed on the platform's own
+    // JSON-LD call sites. A bare call with no escape is NOT safe.
     const code = `<script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify({ "@type": "WebSite", name: "App" }) }} />`
+    expect(findUnsafeDangerousHtml(code)).toEqual(['JSON.stringify({ "@type": "WebSite", name: "App" })'])
+  })
+
+  it('does not flag JSON.stringify(objectLiteral) chained with a `<`-escaping .replace()', () => {
+    const code = `<script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify({ "@type": "WebSite", name: "App" }).replace(/</g, '\\u003c') }} />`
     expect(findUnsafeDangerousHtml(code)).toEqual([])
   })
 
@@ -65,10 +76,10 @@ describe('findUnsafeDangerousHtml', () => {
     expect(findUnsafeDangerousHtml(code)).toEqual(['renderMarkup({ body: userInput })'])
   })
 
-  it('flags an unsafe arg immediately followed by another safe occurrence', () => {
+  it('flags an unsafe arg immediately followed by another safe (escaped) occurrence', () => {
     const code = `
       <div dangerouslySetInnerHTML={{ __html: buildHtml({ raw: userInput }) }} />
-      <script dangerouslySetInnerHTML={{ __html: JSON.stringify({ ok: true }) }} />
+      <script dangerouslySetInnerHTML={{ __html: JSON.stringify({ ok: true }).replace(/</g, '\\u003c') }} />
     `
     expect(findUnsafeDangerousHtml(code)).toEqual(['buildHtml({ raw: userInput })'])
   })
@@ -374,7 +385,7 @@ describe('validateOutput (aggregate)', () => {
     const code = `
       <main aria-label="App">
         <h1>Welcome</h1>
-        <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify({ "@type": "WebSite" }) }} />
+        <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify({ "@type": "WebSite" }).replace(/</g, '\\u003c') }} />
         <div>{console.log('mounted')}</div>
       </main>
     `
@@ -382,6 +393,18 @@ describe('validateOutput (aggregate)', () => {
     expect(result.passed).toBe(true)
     expect(result.checks).toHaveLength(5)
     expect(result.summary).toMatch(/All 5 output-validation checks passed/)
+  })
+
+  it('flags fully-compliant-looking AX-7/AX-8 code that forgot the `<`-escape', () => {
+    const code = `
+      <main aria-label="App">
+        <h1>Welcome</h1>
+        <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify({ "@type": "WebSite", name: "App" }) }} />
+      </main>
+    `
+    const result = validateOutput(code)
+    expect(result.passed).toBe(false)
+    expect(result.checks.find((c) => c.name === 'no-unsafe-dangerous-html')?.passed).toBe(false)
   })
 
   it('never fabricates a pass — aggregates every real violation', () => {
