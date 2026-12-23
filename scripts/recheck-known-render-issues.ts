@@ -116,7 +116,7 @@ export const TRACKED_COMPANIES: TrackedCompany[] = [
     label: 'driftly',
     chatId: '94PwzN2gZ_8H9CovLRI9_',
     issueRef: '#2151, #2221',
-    note: "This tool's files-map check reports CLEAN, but #2221 confirmed the real live page (GET /api/preview/{chatId}) is still broken — the files map and generatedCode blob have drifted apart (#1994/#2153). This is exactly the singleFileFlowUncovered:true case: do NOT treat a clean result here as #2151 being fixed until PR #2155 (generatedCode/files drift fix) lands and the real preview URL is re-checked directly.",
+    note: 'PR #2155 (generatedCode/files drift fix) has merged and both #2151 and #2221 are closed. A 2026-12-23 overnight-loop recheck confirmed this files-map CLEAN result now matches reality: a direct fetch of the real GET /api/preview/{chatId} page also serves a healthy bundle (no "needs another pass" terminal page). Kept tracked here as a regression tripwire, not because the drift is still suspected.',
   },
   {
     label: 'revela',
