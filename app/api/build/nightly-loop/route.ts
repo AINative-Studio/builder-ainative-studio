@@ -65,6 +65,7 @@ import { runMediaRoutines } from '@/lib/build/media-routine'
 import { createTask, listTasks, updateTask, stageFromSwarmStatus } from '@/lib/build/task-store'
 import { runTaskResolutions } from '@/lib/build/task-resolution-loop'
 import { runObedienceBackfillSweep } from '@/lib/build/obedience-backfill'
+import { runGiteaIssueBackfillSweep } from '@/lib/build/gitea-issue-backfill'
 import { openIssueForNewTask } from '@/lib/build/task-resolver'
 import { resolveApp } from '@/lib/build/app-registry'
 import { runNightlyCommsOutreach } from '@/lib/build/comms-policy'
@@ -365,6 +366,37 @@ export async function GET(request: NextRequest) {
       logger.warn('Nightly loop: obedience-gate backfill sweep failed', { err: (err as Error)?.message })
     }
 
+    // Gitea-issue backfill (#2726): `runGiteaIssueBackfillSweep()`
+    // (lib/build/gitea-issue-backfill.ts) was written, tested and
+    // safety-gated (dry-run default, capped, idempotent) specifically to
+    // repair backlog tasks stuck with `giteaIssueNumber: null` forever
+    // (#2660), but — unlike its sibling `runObedienceBackfillSweep` right
+    // above — it was never actually invoked from any scheduled path, only
+    // by hand via scripts/backfill-gitea-issue-numbers.ts. Live confirmation
+    // (#2726): aerosol/flashpoint/dwello each show 0 real Gitea issues
+    // across 1600-2000+ tasks, including hundreds marked `completed` — the
+    // founder's own Gitea repo shows no backlog at all for the great
+    // majority of work done on their app. Same scoping/cadence/best-effort
+    // posture as the obedience-gate backfill above (this shard's own batch,
+    // never fails the rest of the nightly loop).
+    let giteaIssueBackfill: { checked: number; gapsFound: number; issuesOpened: number; failed: number } = {
+      checked: 0, gapsFound: 0, issuesOpened: 0, failed: 0,
+    }
+    try {
+      const sweep = await runGiteaIssueBackfillSweep({
+        dryRun: false,
+        onlySlugs: batch.map((e) => e.companyId),
+      })
+      giteaIssueBackfill = {
+        checked: sweep.checked, gapsFound: sweep.gapsFound, issuesOpened: sweep.issuesOpened, failed: sweep.failed,
+      }
+      if (sweep.issuesOpened > 0) {
+        logger.warn('Nightly loop: Gitea-issue backfill opened issues for previously-untracked tasks', giteaIssueBackfill)
+      }
+    } catch (err) {
+      logger.warn('Nightly loop: Gitea-issue backfill sweep failed', { err: (err as Error)?.message })
+    }
+
     // #1130: give this aggregate a persisted home, not just the log line
     // above and the HTTP response below — neither reachable once Railway cron
     // (not a GitHub Actions matrix) is what's calling this route.
@@ -411,6 +443,7 @@ export async function GET(request: NextRequest) {
       commsSent,
       stalledCompanies,
       obedienceBackfill,
+      giteaIssueBackfill,
       results,
     })
   } catch (error) {
