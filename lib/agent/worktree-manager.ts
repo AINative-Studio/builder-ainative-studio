@@ -124,17 +124,45 @@ export default function App() {
 }
 `
 
-/** #348: true when the stored app code is (still) the unedited scaffold — either
- *  it carries the sentinel marker, or it's trivially short and renders only the
- *  placeholder heading. Used by the ready-gate to block persisting a stub. */
+/** #2735: strip the boilerplate every generated app carries regardless of
+ *  whether it's a real app or a stub — the skip-nav link (AX-10), the hidden
+ *  agent-action manifest and JSON-LD <script> blocks (AX-7/8, both self-
+ *  closing in practice), the mandated visitor-tracking beacon `useEffect`
+ *  (#483/#563, "close to universal"), and JSX comments — before judging how
+ *  much actual app is present. Without this, a MODEL-GENERATED placeholder
+ *  that wraps the bare "Preparing your app…" heading in this same chrome
+ *  (seen live, confirmed on simple-static-html-page-mz9KOM /
+ *  mz9KOMxkHVwN7xszTV3pC — see the fixture in scaffold-gate-348.test.ts) is
+ *  long enough (2000+ chars) to dodge the length<400 fallback below even
+ *  though it contains zero app-specific content, unlike the hardcoded seed
+ *  template (which is short and/or marker-tagged and already caught).
+ */
+function stripUniversalBoilerplate(code: string): string {
+  return code
+    .replace(/<script\b[^>]*(?:\/>|>[\s\S]*?<\/script>)/g, '')
+    .replace(/<a\b[^>]*data-agent-action=["']skip-nav["'][\s\S]*?<\/a>/g, '')
+    .replace(/useEffect\(\(\)\s*=>\s*\{\s*fetch\(['"]\/api\/db\/visitors['"][\s\S]*?\},\s*\[\]\)/g, '')
+    .replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** #348/#2735: true when the stored app code is (still) the unedited scaffold
+ *  — either it carries the sentinel marker, or, once the universal AX/visitor-
+ *  beacon boilerplate above is stripped out, what's left is trivially short
+ *  and renders only the placeholder heading. Used by the ready-gate to block
+ *  persisting a stub, and by the preview route to refuse serving one. */
 export function isScaffoldApp(code: string | undefined | null): boolean {
   if (!code) return true
   const trimmed = code.trim()
   if (trimmed.length === 0) return true // blank App is no app
   if (code.includes(SCAFFOLD_APP_MARKER)) return true
-  // Defensive: even without the marker (older stubs), a sub-400-char App that
-  // renders the placeholder heading and nothing else is the scaffold.
-  return trimmed.length < 400 && /Preparing your app|Builder Session/.test(trimmed)
+  // Defensive: even without the marker (older stubs, or a model-generated
+  // placeholder wrapped in the universal boilerplate stripped above), app-
+  // specific content under 400 chars that renders only the placeholder
+  // heading is the scaffold.
+  const stripped = stripUniversalBoilerplate(trimmed)
+  return stripped.length < 400 && /Preparing your app|Builder Session/.test(stripped)
 }
 
 const SCAFFOLD_INDEX_CSS = `@import "tailwindcss";
