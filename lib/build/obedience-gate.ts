@@ -144,10 +144,21 @@ function looksLikeLeadCapture(code: string): boolean {
   // `name@company.com`) is just as strong a real-world signal that a field is
   // an email-capture input as the `type` attribute — add it as a second,
   // independent way to satisfy this half of the check.
+  //
+  // Real, live false-NEGATIVE found this run (yani, 2026-12-24): its footer
+  // newsletter form has a real `type="email"` input and a real submit
+  // handler (`const handleSubscribe = () => { setSubscribed(true); ... }`,
+  // wired via the input's onKeyDown) that never persists the email anywhere
+  // — a textbook fake-lead-capture gap — but `handleSubscribe` wasn't in this
+  // alternation, so `hasSubmitHandler` never matched and the whole check
+  // never ran. `handleSubscribe` is just as common a real-world name for a
+  // footer/newsletter-style email-capture handler as the names already
+  // listed; add it so this exact shape is no longer invisible to the gate.
   const masked = maskComments(code || '')
   const hasEmailInput =
     /type=["']email["']/i.test(masked) || /placeholder=["'][^"']*@[^"']*\.[^"']+["']/i.test(masked)
-  const hasSubmitHandler = /(handleSubmit|handleEarlyAccess|handleWaitlist|handleSignup|onSubmit)\s*[:=]/.test(masked)
+  const hasSubmitHandler =
+    /(handleSubmit|handleEarlyAccess|handleWaitlist|handleSignup|handleSubscribe|onSubmit)\s*[:=]/.test(masked)
   return hasEmailInput && hasSubmitHandler
 }
 

@@ -512,6 +512,45 @@ function App(){
     expect(hasFakeLeadCaptureGap(code)).toBe(false)
   })
 
+  // THE BUG (yani, found live 2026-12-24): the footer newsletter form has a
+  // real `type="email"` input and a real submit handler named
+  // `handleSubscribe` (wired via the input's onKeyDown, not a <form>
+  // onSubmit) that flips a local `subscribed` flag and never persists the
+  // email anywhere — the exact same fake-lead-capture shape as
+  // FAKE_SUBMITTED_FLAG above, except `handleSubscribe` wasn't in
+  // `hasSubmitHandler`'s name list, so `looksLikeLeadCapture` never matched
+  // and this whole check never ran against it.
+  const FAKE_SUBSCRIBE_HANDLER = `
+function Footer(){
+  const [email, setEmail] = useState('')
+  const [subscribed, setSubscribed] = useState(false)
+  const handleSubscribe = () => {
+    if (!email.trim() || !email.includes('@')) return
+    setSubscribed(true)
+    setEmail('')
+    setTimeout(() => setSubscribed(false), 3000)
+  }
+  return (<input type="email" placeholder="Enter your email" value={email} onChange={(e) => setEmail(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleSubscribe()} />)
+}`
+
+  it('THE BUG (yani, 2026-12-24): flags a fake "handleSubscribe" newsletter handler that never persists', () => {
+    expect(hasFakeLeadCaptureGap(FAKE_SUBSCRIBE_HANDLER)).toBe(true)
+  })
+
+  it('does NOT flag a "handleSubscribe" handler that actually persists via /api/db', () => {
+    const code = `
+function Footer(){
+  const [email, setEmail] = useState('')
+  const handleSubscribe = async () => {
+    if (!email.trim()) return
+    await fetch('/api/db/waitlist', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ email }) }).catch(()=>{})
+    setEmail('')
+  }
+  return (<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleSubscribe()} />)
+}`
+    expect(hasFakeLeadCaptureGap(code)).toBe(false)
+  })
+
   // Real, live false-NEGATIVE found 2026-12-08 (ridgeline/shingle/aimigo
   // fresh showcase sample): a multi-file generation is concatenated for this
   // check as `// FILE: <path>\n<content>` blocks (codeForObedienceCheck() in
