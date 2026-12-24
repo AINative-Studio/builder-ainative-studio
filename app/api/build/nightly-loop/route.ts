@@ -66,6 +66,8 @@ import { createTask, listTasks, updateTask, stageFromSwarmStatus } from '@/lib/b
 import { runTaskResolutions } from '@/lib/build/task-resolution-loop'
 import { runObedienceBackfillSweep, runShowcaseObedienceBackfillSweep } from '@/lib/build/obedience-backfill'
 import { runGiteaIssueBackfillSweep } from '@/lib/build/gitea-issue-backfill'
+import { runCompletenessBackfillSweep, runShowcaseCompletenessBackfillSweep } from '@/lib/build/completeness-backfill'
+import { runMetadataBackfillSweep } from '@/lib/build/metadata-backfill'
 import { openIssueForNewTask } from '@/lib/build/task-resolver'
 import { resolveApp } from '@/lib/build/app-registry'
 import { runNightlyCommsOutreach } from '@/lib/build/comms-policy'
@@ -437,6 +439,91 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    // Completeness-gate backlog backfill (overnight-loop finding, sibling of
+    // the obedience-gate backfill above): `runCompletenessBackfillSweep()`
+    // (lib/build/completeness-backfill.ts) re-runs the real
+    // findMissingLocalImports()/findUndeclaredJsxComponents()/
+    // findTruncatedFiles()/validateJavaScriptCode() detectors against a
+    // company's CURRENT durable code — catching a truncated file, a missing
+    // local import, or an undeclared JSX tag that predates this gate's
+    // rollout (or any code path that doesn't re-check it) and would
+    // otherwise sit broken indefinitely with zero backlog task. Like
+    // `runObedienceBackfillSweep` above, this sweep was only ever invoked by
+    // hand via scripts/backfill-completeness-gate-tasks.ts, never from any
+    // scheduled path. Same scoping/cadence/best-effort posture (this shard's
+    // own batch, never fails the rest of the nightly loop).
+    let completenessBackfill: { checked: number; gapsFound: number; tasksFiled: number; failed: number } = {
+      checked: 0, gapsFound: 0, tasksFiled: 0, failed: 0,
+    }
+    try {
+      const sweep = await runCompletenessBackfillSweep({
+        dryRun: false,
+        onlySlugs: batch.map((e) => e.companyId),
+      })
+      completenessBackfill = {
+        checked: sweep.checked, gapsFound: sweep.gapsFound, tasksFiled: sweep.tasksFiled, failed: sweep.failed,
+      }
+      if (sweep.tasksFiled > 0) {
+        logger.warn('Nightly loop: completeness-gate backfill filed new tasks', completenessBackfill)
+      }
+    } catch (err) {
+      logger.warn('Nightly loop: completeness-gate backfill sweep failed', { err: (err as Error)?.message })
+    }
+
+    // Metadata-freshness backlog backfill (overnight-loop finding, sibling of
+    // the completeness-gate backfill above): `runMetadataBackfillSweep()`
+    // (lib/build/metadata-backfill.ts) re-runs checkMetadataFreshness()
+    // against a company's CURRENT `/app/layout.tsx`, catching a broken
+    // `<title>`/OG/Twitter metadata block left over from a since-fixed
+    // generator bug (#1952/#2024) that a company generated before the fix
+    // (and not regenerated since) never gets re-checked for otherwise. Same
+    // posture as every sweep above: was only ever invoked by hand via
+    // scripts/backfill-metadata-gate-tasks.ts, scoped to this shard's own
+    // batch, best-effort.
+    let metadataBackfill: { checked: number; gapsFound: number; tasksFiled: number; failed: number } = {
+      checked: 0, gapsFound: 0, tasksFiled: 0, failed: 0,
+    }
+    try {
+      const sweep = await runMetadataBackfillSweep({
+        dryRun: false,
+        onlySlugs: batch.map((e) => e.companyId),
+      })
+      metadataBackfill = {
+        checked: sweep.checked, gapsFound: sweep.gapsFound, tasksFiled: sweep.tasksFiled, failed: sweep.failed,
+      }
+      if (sweep.tasksFiled > 0) {
+        logger.warn('Nightly loop: metadata-freshness backfill filed new tasks', metadataBackfill)
+      }
+    } catch (err) {
+      logger.warn('Nightly loop: metadata-freshness backfill sweep failed', { err: (err as Error)?.message })
+    }
+
+    // Showcase completeness-gate backfill (overnight-loop finding, sibling of
+    // the showcase obedience-gate backfill above):
+    // `runShowcaseCompletenessBackfillSweep()` (lib/build/completeness-backfill.ts)
+    // checks the SAME completeness detectors against anonymous/unregistered
+    // `/showcase` generations, which the registry sweep above structurally
+    // cannot see. No per-shard batch to scope to (walks listAllGenerations()
+    // directly), so — same as the showcase obedience-gate backfill — restrict
+    // it to the shard that owns index 0 (or the single unsharded run) to keep
+    // the "once a day" cadence the other recurring backfills already have.
+    let showcaseCompletenessBackfill: { checked: number; gapsFound: number; tasksFiled: number; failed: number } = {
+      checked: 0, gapsFound: 0, tasksFiled: 0, failed: 0,
+    }
+    if (!sharded || Number(rawShard) === 0) {
+      try {
+        const sweep = await runShowcaseCompletenessBackfillSweep({ dryRun: false })
+        showcaseCompletenessBackfill = {
+          checked: sweep.checked, gapsFound: sweep.gapsFound, tasksFiled: sweep.tasksFiled, failed: sweep.failed,
+        }
+        if (sweep.tasksFiled > 0) {
+          logger.warn('Nightly loop: showcase completeness-gate backfill filed new tasks', showcaseCompletenessBackfill)
+        }
+      } catch (err) {
+        logger.warn('Nightly loop: showcase completeness-gate backfill sweep failed', { err: (err as Error)?.message })
+      }
+    }
+
     // #1130: give this aggregate a persisted home, not just the log line
     // above and the HTTP response below — neither reachable once Railway cron
     // (not a GitHub Actions matrix) is what's calling this route.
@@ -485,6 +572,9 @@ export async function GET(request: NextRequest) {
       obedienceBackfill,
       giteaIssueBackfill,
       showcaseObedienceBackfill,
+      completenessBackfill,
+      metadataBackfill,
+      showcaseCompletenessBackfill,
       results,
     })
   } catch (error) {
