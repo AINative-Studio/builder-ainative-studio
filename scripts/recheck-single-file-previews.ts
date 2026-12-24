@@ -142,6 +142,13 @@ export const TRACKED_COMPANIES: TrackedSingleFileCompany[] = [
     fetchQuery: '_r=21',
     note: 'Confirmed live 2026-11-29/30 at ?_r=21 (past MAX_RETRIES=20): content never resolves, terminal "Preview Unavailable" page served.',
   },
+  {
+    label: 'issue761-verify',
+    chatId: 'Zx--3qWIxcFcvV-pQWChf',
+    issueRef: '#2600 / #2720',
+    fetchQuery: '_r=21',
+    note: 'The comment above (2026-12-21) said this chat id was "already tracked further below" but it was never actually added — this script\'s own TRACKED_COMPANIES list silently had no entry for the one chat id #2600/#2720 name as the confirmed-broken repro. Re-confirmed broken live 2026-12-24.',
+  },
   { label: 'cody-final-verify-760b', chatId: '7mFvBJ--dcZSJHgIEYg5t', issueRef: '#2280', fetchQuery: '_r=21' },
   { label: 'saas-pricing-page', chatId: '4MDi2dImsZkZKUkHQbQmV', issueRef: '#2280', fetchQuery: '_r=21' },
   { label: 'saas-landing-page', chatId: 'xHwI2DuPcL7x9otyI6a-m', issueRef: '#2280', fetchQuery: '_r=21' },
