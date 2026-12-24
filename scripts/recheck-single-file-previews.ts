@@ -152,6 +152,44 @@ export const TRACKED_COMPANIES: TrackedSingleFileCompany[] = [
   { label: 'cody-final-verify-760b', chatId: '7mFvBJ--dcZSJHgIEYg5t', issueRef: '#2280', fetchQuery: '_r=21' },
   { label: 'saas-pricing-page', chatId: '4MDi2dImsZkZKUkHQbQmV', issueRef: '#2280', fetchQuery: '_r=21' },
   { label: 'saas-landing-page', chatId: 'xHwI2DuPcL7x9otyI6a-m', issueRef: '#2280', fetchQuery: '_r=21' },
+  // Added from an hourly-loop run's full-showcase sweep (161 entries,
+  // 2026-12-24, #2743) that checked all 45 files-map-404 showcase entries against
+  // the real `checkSingleFilePreviewHealth()` detector at `_r=25` — the
+  // first time every single-file-path company was checked in one pass
+  // rather than a hand-picked subset. 14/45 came back confirmed broken.
+  // Two of these (`kanban-task-board`, `weather-dashboard`) already had
+  // issues filed and closed (#2394, #2402) but were never added here, so
+  // every later run kept re-"discovering" them as fresh. The other 7 are
+  // genuinely new confirmations, 3 of them `featured: true` on the public
+  // showcase gallery (`agent-swarm-dashboard`, `analytics-dashboard`,
+  // `ai-chat-interface`) alongside the already-tracked `kanban-task-board`
+  // — so 4 of the platform's featured demo entries are permanently
+  // "Preview Unavailable", not buried ones. All created 2026-06-10/06-26,
+  // ~6 months stale. Same standing fix path as every other entry in this
+  // class: `completeness-backfill.ts --apply` / regeneration against
+  // production, which needs a human with real `ZERODB_API_KEY` credentials
+  // this sandbox doesn't have.
+  {
+    label: 'kanban-task-board',
+    chatId: 'DzIFCoV1JsHH6V9f9oxeb',
+    issueRef: '#2394',
+    fetchQuery: '_r=25',
+    note: 'featured:true. Issue filed+closed 2026-12-12 but never added to this list; re-confirmed broken 2026-12-24.',
+  },
+  {
+    label: 'weather-dashboard',
+    chatId: 'OJ5uxtghr8W8iydgdyayW',
+    issueRef: '#2402',
+    fetchQuery: '_r=25',
+    note: 'Issue filed+closed 2026-12-12 but never added to this list; re-confirmed broken 2026-12-24.',
+  },
+  { label: 'agent-swarm-dashboard', chatId: 'agent-swarm-dashboard', issueRef: '#2743', fetchQuery: '_r=25', note: 'featured:true. New confirmation 2026-12-24.' },
+  { label: 'analytics-dashboard', chatId: 'XmosgqA4PVV-d1bgoTSuU', issueRef: '#2743', fetchQuery: '_r=25', note: 'featured:true. New confirmation 2026-12-24.' },
+  { label: 'ai-chat-interface', chatId: 'fhUJQa-YIrUiY42grawHI', issueRef: '#2743', fetchQuery: '_r=25', note: 'featured:true. New confirmation 2026-12-24.' },
+  { label: 'team-directory', chatId: 'zmDDjcYth4hsCt6byRWZq', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-24.' },
+  { label: 'ecommerce-product-page', chatId: 'CoWsfKPVRE-Cv6WibBTwQ', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-24.' },
+  { label: 'blog-with-articles', chatId: 'I9Y81MMBnzERa2JP5wa6e', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-24.' },
+  { label: 'music-player', chatId: 'WCX1pPXC5vsDZ81bkt_Px', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-24.' },
 ]
 
 async function fetchPreviewHtml(chatId: string, fetchQuery?: string): Promise<string> {
