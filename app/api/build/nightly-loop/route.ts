@@ -64,7 +64,7 @@ import { buildDailyReport, dailyReportTitle } from '@/lib/build/document-prompts
 import { runMediaRoutines } from '@/lib/build/media-routine'
 import { createTask, listTasks, updateTask, stageFromSwarmStatus } from '@/lib/build/task-store'
 import { runTaskResolutions } from '@/lib/build/task-resolution-loop'
-import { runObedienceBackfillSweep } from '@/lib/build/obedience-backfill'
+import { runObedienceBackfillSweep, runShowcaseObedienceBackfillSweep } from '@/lib/build/obedience-backfill'
 import { runGiteaIssueBackfillSweep } from '@/lib/build/gitea-issue-backfill'
 import { openIssueForNewTask } from '@/lib/build/task-resolver'
 import { resolveApp } from '@/lib/build/app-registry'
@@ -397,6 +397,46 @@ export async function GET(request: NextRequest) {
       logger.warn('Nightly loop: Gitea-issue backfill sweep failed', { err: (err as Error)?.message })
     }
 
+    // Showcase obedience-gate backfill (overnight-loop finding, follow-up to
+    // #2126/#1954): `runShowcaseObedienceBackfillSweep()`
+    // (lib/build/obedience-backfill.ts) checks the SAME real `checkObedience()`
+    // compliance gate as `runObedienceBackfillSweep` above, but against
+    // anonymous/unregistered `/showcase` generations instead of the enrolled
+    // registry — these never go through `registerApp()`, so the registry
+    // sweep above structurally cannot see them even though `/showcase` links
+    // real visitors to their live `/build/{slug}` pages. Confirmed live: a
+    // random showcase sample found real generated apps missing BOTH the
+    // mandatory visitor-tracking beacon and (for one without a waitlist form
+    // at all) any `/api/db` write whatsoever — and the sweep that exists
+    // specifically to catch this was, like `runGiteaIssueBackfillSweep`
+    // before #2726, never invoked from any scheduled path, only by hand via
+    // `scripts/backfill-obedience-gate-tasks.ts --showcase`.
+    //
+    // Unlike the two sweeps above, this one has no per-shard batch to scope
+    // to — it walks `listAllGenerations()` directly, not `listEnrolled()` —
+    // so running it from every staggered shard would repeat the same
+    // whole-table sweep up to 4x a day for no benefit. Restrict it to the
+    // shard that owns index 0 (or the single unsharded run) to keep the
+    // "once a day" cadence the other recurring backfills already have.
+    // Same best-effort posture: a failure here must never fail the rest of
+    // the nightly loop.
+    let showcaseObedienceBackfill: { checked: number; gapsFound: number; tasksFiled: number; failed: number } = {
+      checked: 0, gapsFound: 0, tasksFiled: 0, failed: 0,
+    }
+    if (!sharded || Number(rawShard) === 0) {
+      try {
+        const sweep = await runShowcaseObedienceBackfillSweep({ dryRun: false })
+        showcaseObedienceBackfill = {
+          checked: sweep.checked, gapsFound: sweep.gapsFound, tasksFiled: sweep.tasksFiled, failed: sweep.failed,
+        }
+        if (sweep.tasksFiled > 0) {
+          logger.warn('Nightly loop: showcase obedience-gate backfill filed new compliance-gap tasks', showcaseObedienceBackfill)
+        }
+      } catch (err) {
+        logger.warn('Nightly loop: showcase obedience-gate backfill sweep failed', { err: (err as Error)?.message })
+      }
+    }
+
     // #1130: give this aggregate a persisted home, not just the log line
     // above and the HTTP response below — neither reachable once Railway cron
     // (not a GitHub Actions matrix) is what's calling this route.
@@ -444,6 +484,7 @@ export async function GET(request: NextRequest) {
       stalledCompanies,
       obedienceBackfill,
       giteaIssueBackfill,
+      showcaseObedienceBackfill,
       results,
     })
   } catch (error) {
