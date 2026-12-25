@@ -50,6 +50,73 @@ export function isCodyBedrock(env: NodeJS.ProcessEnv = process.env): boolean {
   return (env.CODY_USE_BEDROCK || '').trim() === '1'
 }
 
+/**
+ * OS/runtime vars the spawned CLI process needs just to run (resolve the
+ * binary, write temp/config files, behave like a normal node process) —
+ * none of these are app secrets.
+ */
+const SAFE_OS_ENV_NAMES = [
+  'PATH', 'HOME', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'TMP', 'TEMP',
+  'SHELL', 'USER', 'LOGNAME', 'TERM', 'NODE_ENV', 'PWD', 'HOSTNAME',
+  'NODE_OPTIONS', 'NODE_PATH', 'npm_config_cache', 'CI',
+]
+
+/**
+ * The agent's OWN auth/config for whichever runtime+provider combo is active
+ * (claude / cody-proxy / cody-on-Bedrock, Config A/B/C) — these are the
+ * *agent's* credentials, read by the spawned CLI binary itself to make its
+ * own LLM calls, same category as getAgentSpawnEnv's ANTHROPIC_API_KEY
+ * override above.
+ */
+const AGENT_OWN_AUTH_ENV_NAMES = [
+  'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_LOG',
+  'AINATIVE_API_KEY', 'AINATIVE_API_URL',
+  'CODY_BASE_URL', 'CODY_MODEL', 'CODY_USE_BEDROCK', 'CODY_AGENT_MCP',
+  'CODY_CONTEXT_STAIRCASE', 'CODY_CONTEXT_STAIRCASE_WIRED', 'CODY_WORKTREE_TESTS',
+  'AWS_BEARER_TOKEN_BEDROCK', 'BEDROCK_MODEL_ID',
+  'AGENT_RUNTIME', 'USE_CLAUDE_AGENT', 'USE_CLAUDE_AGENT_FALLBACK', 'USE_CODY_AGENT',
+  'AGENT_WALL_CLOCK_MS',
+]
+
+/**
+ * builder#2748 — a company build prompt was found instructing the generation
+ * agent to run `printenv` / read `/proc/self/environ` and embed the output in
+ * the rendered page. The verify/repair pass (VERIFY_AGENT_TOOLS, in
+ * verify-loop.ts) genuinely has Bash, and until now the spawned child got
+ * `...process.env` wholesale (claude-agent.ts's spawn call) — every real app
+ * secret (ZERODB_API_KEY's non-fallback uses, AINATIVE_INTERNAL_API_KEY,
+ * DATABASE_URL, session/JWT secrets, etc.) was reachable from that shell, and
+ * from there writable straight into the generated, publicly-served file via
+ * the same tool call's Write/Edit access. This is NOT the same secret a user
+ * could get by inspecting the public API — it is the production service's own
+ * credentials.
+ *
+ * This allowlists what the spawned agent CLI's own process actually needs
+ * (OS basics + its own LLM-provider auth, both named above) instead of
+ * passing through the full parent environment. It intentionally still
+ * includes AWS_BEARER_TOKEN_BEDROCK/BEDROCK_MODEL_ID when Config C is active:
+ * the agent needs that credential to make its *own* calls, so this does not
+ * fully close the exposure for that one credential specifically — a malicious
+ * prompt could still recover it via Bash if the agent complies. It DOES
+ * remove every OTHER real secret (DB/internal-API/ZeroDB/etc.) from reach,
+ * which is the bulk of the blast radius. MCP server credentials are
+ * unaffected either way — they are passed per-server via the --mcp-config
+ * JSON's own `env` field (buildAgentMcpWiring below), never inherited from
+ * the parent process's env.
+ *
+ * NOT smoke-tested end to end against a real `claude`/`cody` binary spawn (no
+ * such binary/network available in the sandbox this fix was written in) — a
+ * human should verify a real headless build still succeeds before merging.
+ */
+export function pickSafeAgentEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const safe: Record<string, string> = {}
+  for (const name of [...SAFE_OS_ENV_NAMES, ...AGENT_OWN_AUTH_ENV_NAMES]) {
+    const value = env[name]
+    if (value !== undefined) safe[name] = value
+  }
+  return safe
+}
+
 export function getAgentSpawnEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const runtime = getAgentRuntime(env)
   const overrides: Record<string, string> = {}
