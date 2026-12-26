@@ -950,6 +950,63 @@ describe('updateTask (#55)', () => {
     const putCall = fn.mock.calls.find((c) => /\/rows\/row-abc$/.test(String(c[0])))!
     expect(JSON.parse(putCall[1].body).row_data.retry_count).toBe(1)
   })
+
+  /**
+   * #2751 — real bug found live on driftly's own #2157 repro task: a
+   * metadata-only patch (giteaIssueNumber/giteaIssueError, the shape
+   * task-resolver.ts's openIssueForNewTask() and the Gitea-issue-backfill
+   * sweep both write) used to bump `updated_at` exactly like a real
+   * resolveTask() attempt does, which made task-resolution-loop.ts's
+   * hasBeenAttempted() (`updatedAt > createdAt`) wrongly treat a
+   * never-resolved task as "already attempted" and permanently demote it
+   * behind every fresh task in the nightly FIFO queue. A patch that touches
+   * neither `stage` nor `output` must leave `updated_at` out of the write
+   * entirely, so the existing row's own `updated_at` survives the merge
+   * unchanged.
+   */
+  it('does NOT advance updated_at on a metadata-only patch (giteaIssueNumber, #2751)', async () => {
+    const fn = mockUpdateFlow({
+      existingRow: {
+        row_id: 'row-abc',
+        row_data: { id: 't1', stage: 'todo', scope_key: 'a::b', updated_at: '2026-01-01T00:00:00.000Z' },
+      },
+    })
+    const ok = await updateTask('a::b', 't1', { giteaIssueNumber: 42 })
+    expect(ok).toBe(true)
+    const putCall = fn.mock.calls.find((c) => /\/rows\/row-abc$/.test(String(c[0])))!
+    const rowData = JSON.parse(putCall[1].body).row_data
+    expect(rowData.gitea_issue_number).toBe(42)
+    // The merge keeps the OLD updated_at from the existing row (no fresh
+    // timestamp field in the patch to overwrite it with).
+    expect(rowData.updated_at).toBe('2026-01-01T00:00:00.000Z')
+  })
+
+  it('does NOT advance updated_at on a giteaIssueError-only patch (#2751)', async () => {
+    const fn = mockUpdateFlow({
+      existingRow: {
+        row_id: 'row-abc',
+        row_data: { id: 't1', stage: 'todo', scope_key: 'a::b', updated_at: '2026-01-01T00:00:00.000Z' },
+      },
+    })
+    await updateTask('a::b', 't1', { giteaIssueError: 'no-git-org' })
+    const putCall = fn.mock.calls.find((c) => /\/rows\/row-abc$/.test(String(c[0])))!
+    const rowData = JSON.parse(putCall[1].body).row_data
+    expect(rowData.gitea_issue_error).toBe('no-git-org')
+    expect(rowData.updated_at).toBe('2026-01-01T00:00:00.000Z')
+  })
+
+  it('still advances updated_at when the patch includes a stage or output change', async () => {
+    const fn = mockUpdateFlow({
+      existingRow: {
+        row_id: 'row-abc',
+        row_data: { id: 't1', stage: 'todo', scope_key: 'a::b', updated_at: '2026-01-01T00:00:00.000Z' },
+      },
+    })
+    await updateTask('a::b', 't1', { stage: 'in_progress' })
+    const putCall = fn.mock.calls.find((c) => /\/rows\/row-abc$/.test(String(c[0])))!
+    const rowData = JSON.parse(putCall[1].body).row_data
+    expect(rowData.updated_at).not.toBe('2026-01-01T00:00:00.000Z')
+  })
 })
 
 // ---------------------------------------------------------------------------
