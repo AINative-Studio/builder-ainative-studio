@@ -3,6 +3,7 @@ import {
   getAgentRuntime,
   getAgentBinary,
   getAgentSpawnEnv,
+  pickSafeAgentEnv,
   isAgentEnabled,
   isAgentFallbackEnabled,
   resolveAgentModel,
@@ -332,6 +333,72 @@ describe('buildAgentMcpWiring (builder#534 — real multi-server MCP wiring)', (
     it('CODY_AGENT_MCP=0 disables company-comms along with every other server', () => {
       const out = buildAgentMcpWiring(env({ CODY_AGENT_MCP: '0' }))
       expect(out.allowedTools).not.toContain('mcp__company-comms')
+    })
+  })
+
+  // builder#2748 — a company build prompt was found instructing the agent to
+  // `printenv` / read /proc/self/environ and embed the output in the
+  // rendered page. The verify/repair pass genuinely has Bash
+  // (VERIFY_AGENT_TOOLS), and the spawned child used to inherit
+  // `...process.env` wholesale — every real app secret was reachable from
+  // that shell. pickSafeAgentEnv allowlists only OS basics + the agent's own
+  // LLM-provider auth.
+  describe('pickSafeAgentEnv (secret-exposure fix)', () => {
+    const REAL_APP_SECRETS = {
+      ZERODB_API_KEY: 'zdb-secret',
+      AINATIVE_INTERNAL_API_KEY: 'internal-secret',
+      DATABASE_URL: 'postgres://user:pw@host/db',
+      ZEROPIPELINE_API_KEY: 'zp-secret',
+      STRIPE_SECRET_KEY: 'sk_live_secret',
+      JWT_SECRET: 'jwt-secret',
+      NEXTAUTH_SECRET: 'nextauth-secret',
+    }
+
+    it('strips real app secrets the agent has no legitimate reason to see', () => {
+      const out = pickSafeAgentEnv(env(REAL_APP_SECRETS))
+      for (const key of Object.keys(REAL_APP_SECRETS)) {
+        expect(out).not.toHaveProperty(key)
+      }
+    })
+
+    it('keeps OS-level vars the spawned process needs to run at all', () => {
+      const out = pickSafeAgentEnv(env({ PATH: '/usr/bin', HOME: '/root', ...REAL_APP_SECRETS }))
+      expect(out.PATH).toBe('/usr/bin')
+      expect(out.HOME).toBe('/root')
+    })
+
+    it('keeps the agent\'s own LLM-provider auth for every runtime config', () => {
+      const out = pickSafeAgentEnv(env({
+        ANTHROPIC_API_KEY: 'ant-key',
+        AINATIVE_API_KEY: 'ainative-key',
+        AWS_BEARER_TOKEN_BEDROCK: 'bedrock-bearer',
+        BEDROCK_MODEL_ID: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+        CODY_USE_BEDROCK: '1',
+        AGENT_RUNTIME: 'cody',
+        ...REAL_APP_SECRETS,
+      }))
+      expect(out.ANTHROPIC_API_KEY).toBe('ant-key')
+      expect(out.AINATIVE_API_KEY).toBe('ainative-key')
+      expect(out.AWS_BEARER_TOKEN_BEDROCK).toBe('bedrock-bearer')
+      expect(out.BEDROCK_MODEL_ID).toBe('us.anthropic.claude-sonnet-4-5-20250929-v1:0')
+      expect(out.CODY_USE_BEDROCK).toBe('1')
+      expect(out.AGENT_RUNTIME).toBe('cody')
+    })
+
+    it('omits a var entirely rather than passing an empty/undefined value', () => {
+      const out = pickSafeAgentEnv(env({}))
+      expect(out).not.toHaveProperty('DATABASE_URL')
+      expect(out).not.toHaveProperty('ANTHROPIC_API_KEY')
+    })
+
+    it('does not change getAgentSpawnEnv\'s own override contract (still just overrides, not a full env)', () => {
+      // Merge order at the real call site is ...pickSafeAgentEnv(), ...getAgentSpawnEnv() —
+      // getAgentSpawnEnv's cody-proxy ANTHROPIC_API_KEY fallback (which can read
+      // ZERODB_API_KEY from the REAL process.env, independent of the allowlist)
+      // must still win.
+      const realEnv = env({ AGENT_RUNTIME: 'cody', ZERODB_API_KEY: 'zdb-secret' })
+      const merged = { ...pickSafeAgentEnv(realEnv), ...getAgentSpawnEnv(realEnv) }
+      expect(merged.ANTHROPIC_API_KEY).toBe('zdb-secret')
     })
   })
 })

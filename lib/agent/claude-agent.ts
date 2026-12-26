@@ -4,8 +4,12 @@
  * Spawns the Claude Code CLI (`claude`) as a child process in `--print` mode
  * with `--output-format stream-json`, pointed at a per-session worktree.
  *
- * The agent operates on the worktree filesystem with full tool access
- * (Read, Write, Edit, Bash, Glob, Grep) under `--permission-mode acceptEdits`.
+ * The agent operates on the worktree filesystem under
+ * `--permission-mode acceptEdits`. Tool access depends on the caller:
+ * DEFAULT_ALLOWED_TOOLS below is Read/Write/Edit only (no shell); the
+ * verify/repair pass (verify-loop.ts's VERIFY_AGENT_TOOLS) adds Bash. Either
+ * way the spawned process's env is allowlisted (pickSafeAgentEnv), not a
+ * full `process.env` passthrough — see that function's doc comment.
  *
  * Yields AgentEvent objects that map directly onto the existing SSE envelope
  * consumed by the frontend (build_step, chunk, files, complete, error).
@@ -34,6 +38,7 @@ import {
   getAgentBinary,
   getAgentRuntime,
   getAgentSpawnEnv,
+  pickSafeAgentEnv,
   isAgentEnabled,
   isAgentFallbackEnabled,
   resolveAgentModel,
@@ -450,10 +455,17 @@ export async function* runHeadlessAgent(
   try {
     child = spawn(agentBinary, args, {
       cwd: worktreePath,
+      // Allowlisted, NOT `...process.env` — see pickSafeAgentEnv's doc comment.
+      // VERIFY_AGENT_TOOLS grants this child real Bash, on a prompt that can
+      // contain attacker-controlled text; it must not inherit the production
+      // service's full secret set. NODE_ENV's type is a literal union on
+      // NodeJS.ProcessEnv (Next.js's own global.d.ts), which a plain
+      // Record<string,string> can't satisfy — cast, the values are real env
+      // strings either way.
       env: {
-        ...process.env,
+        ...pickSafeAgentEnv(),
         ...getAgentSpawnEnv(),
-      },
+      } as NodeJS.ProcessEnv,
       stdio: ['ignore', 'pipe', 'pipe'],  // Close stdin immediately (no interactive input)
     })
   } catch (err) {
