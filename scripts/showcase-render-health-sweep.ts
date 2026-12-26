@@ -57,7 +57,7 @@ async function fetchShowcaseEntries(): Promise<ShowcaseEntry[]> {
   return data.entries || []
 }
 
-async function fetchGenerationFiles(chatId: string): Promise<Record<string, string> | undefined> {
+async function fetchGenerationFilesOnce(chatId: string): Promise<Record<string, string> | undefined> {
   const res = await fetch(`${BASE_URL}/api/generation/${chatId}/files`, {
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   })
@@ -71,6 +71,30 @@ async function fetchGenerationFiles(chatId: string): Promise<Record<string, stri
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   const data = (await res.json()) as { files?: Record<string, string> | null }
   return data.files || undefined
+}
+
+// A full ~161-entry sweep at CONCURRENCY=5 was empirically observed (this
+// run, 2026-12-26) to report a false "no_files_map" for known-healthy
+// flagship companies (e.g. `wrench`) that returned a real files map
+// moments later on an isolated single retry with no concurrent load —
+// i.e. this endpoint/its backing store has transient failures under even
+// modest concurrent polling that a single bulk pass miscounts as a real
+// regression. A genuinely no-files-map company (the single-file-preview
+// path, by design) 404s consistently across retries, so a short retry
+// here only costs latency on that already-small bucket while fixing the
+// false positives on everything else.
+const NO_FILES_RETRY_ATTEMPTS = 3
+const NO_FILES_RETRY_DELAY_MS = 1500
+
+async function fetchGenerationFiles(chatId: string): Promise<Record<string, string> | undefined> {
+  for (let attempt = 0; attempt <= NO_FILES_RETRY_ATTEMPTS; attempt++) {
+    const files = await fetchGenerationFilesOnce(chatId)
+    if (files && Object.keys(files).length > 0) return files
+    if (attempt < NO_FILES_RETRY_ATTEMPTS) {
+      await new Promise((resolve) => setTimeout(resolve, NO_FILES_RETRY_DELAY_MS))
+    }
+  }
+  return undefined
 }
 
 /** Runs `tasks` with at most `limit` in flight at once, preserving order of results. */
