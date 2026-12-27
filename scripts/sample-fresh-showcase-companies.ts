@@ -82,7 +82,7 @@ async function fetchAllShowcaseEntries(): Promise<ShowcaseEntry[]> {
   return (data.entries || []).filter((e: ShowcaseEntry) => !!e.chatId)
 }
 
-async function fetchGenerationFiles(
+async function fetchGenerationFilesOnce(
   chatId: string,
 ): Promise<{ present: boolean; files: Record<string, string> | undefined }> {
   const res = await fetch(`${BASE_URL}/api/generation/${chatId}/files`, {
@@ -92,6 +92,36 @@ async function fetchGenerationFiles(
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   const data = await res.json()
   return { present: data.files != null, files: data.files }
+}
+
+// #2668: this endpoint's backing store has transient read failures that a
+// single bulk-sweep pass misreports as "no files map" for companies that are
+// actually on the real multi-file path (confirmed live 2026-12-27 — 3 of
+// this script's own "CONFIRMED BROKEN (single-file)" verdicts from one run
+// resolved to a real files map and a real rendered bundle on a plain re-fetch
+// seconds later). A company genuinely on the single-file preview path 404s
+// consistently across retries, so this only costs latency on that
+// already-small bucket while fixing false "confirmed broken" verdicts on
+// everything else — same fix already applied to
+// `showcase-render-health-sweep.ts` for the identical symptom (#2750).
+const NO_FILES_RETRY_ATTEMPTS = 3
+const NO_FILES_RETRY_DELAY_MS = 1500
+
+async function fetchGenerationFiles(
+  chatId: string,
+): Promise<{ present: boolean; files: Record<string, string> | undefined }> {
+  let last: { present: boolean; files: Record<string, string> | undefined } = {
+    present: false,
+    files: undefined,
+  }
+  for (let attempt = 0; attempt <= NO_FILES_RETRY_ATTEMPTS; attempt++) {
+    last = await fetchGenerationFilesOnce(chatId)
+    if (last.present) return last
+    if (attempt < NO_FILES_RETRY_ATTEMPTS) {
+      await new Promise((resolve) => setTimeout(resolve, NO_FILES_RETRY_DELAY_MS))
+    }
+  }
+  return last
 }
 
 async function fetchPreviewHtml(chatId: string, forceRetryExhausted = false): Promise<string | undefined> {
