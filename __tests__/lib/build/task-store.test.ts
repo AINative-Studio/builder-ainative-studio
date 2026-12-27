@@ -18,6 +18,7 @@ import {
   createTask,
   listTasks,
   listTasksForCompany,
+  listTasksForCompanyWithStatus,
   updateTask,
   needsSplit,
   scopeKeyBelongsToCompany,
@@ -1097,6 +1098,62 @@ describe('listTasksForCompany (#1086)', () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('boom') }))
     expect(await listTasksForCompany('acme')).toEqual([])
   })
+})
+
+describe('listTasksForCompanyWithStatus — honest failure signal (fixes a founder-facing Tasks-dashboard bug)', () => {
+  beforeEach(() => { process.env.ZERODB_API_KEY = 'k' })
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+  it('reports failed: false for a genuinely empty backlog (never throws, real [] data)', async () => {
+    mockFetch(() => ({ ok: true, json: () => ({ data: [] }) }))
+    expect(await listTasksForCompanyWithStatus('acme')).toEqual({ tasks: [], failed: false })
+  })
+
+  it('reports failed: false for a blank company slug', async () => {
+    expect(await listTasksForCompanyWithStatus('')).toEqual({ tasks: [], failed: false })
+  })
+
+  it('reports failed: false with the real tasks when the /query call succeeds', async () => {
+    mockFetch(() => ({
+      ok: true,
+      json: () => ({ data: [{ row_data: { id: 'a', title: 'real task', scope_key: 'founder@x.com::acme' } }] }),
+    }))
+    const result = await listTasksForCompanyWithStatus('acme')
+    expect(result.failed).toBe(false)
+    expect(result.tasks.map((t) => t.id)).toEqual(['a'])
+  })
+
+  it('reports failed: true ONLY when both the /query call AND the fallback scan fail — the exact case that used to look like a real empty backlog', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('boom') }))
+    expect(await listTasksForCompanyWithStatus('acme')).toEqual({ tasks: [], failed: true })
+  })
+
+  it('reports failed: false once the fallback scan recovers from a thrown /query error', async () => {
+    let call = 0
+    const fn = vi.fn(async () => {
+      call++
+      if (call <= 2) throw new Error('query endpoint down')
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ data: [{ row_data: { id: 'a', title: 'fallback task', scope_key: 'founder@x.com::acme' } }] }),
+      }
+    })
+    vi.stubGlobal('fetch', fn)
+    const result = await listTasksForCompanyWithStatus('acme')
+    expect(result.failed).toBe(false)
+    expect(result.tasks.map((t) => t.id)).toEqual(['a'])
+  })
+
+  it('listTasksForCompany itself still just returns the tasks array, dropping the status (back-compat for every other caller)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('boom') }))
+    expect(await listTasksForCompany('acme')).toEqual([])
+  })
+})
+
+describe('listTasksForCompany (#1086), continued', () => {
+  beforeEach(() => { process.env.ZERODB_API_KEY = 'k' })
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
   it('includes the Gitea synthetic sentinel rows for the company', async () => {
     mockFetch(() => ({

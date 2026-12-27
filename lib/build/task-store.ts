@@ -849,8 +849,32 @@ export async function listTasks(
  * through to the single-page scan instead of silently reporting zero.
  */
 export async function listTasksForCompany(companySlug: string): Promise<BuildTask[]> {
+  return (await listTasksForCompanyWithStatus(companySlug)).tasks
+}
+
+/**
+ * Same query/fallback strategy as `listTasksForCompany`, but reports whether
+ * BOTH attempts genuinely failed instead of collapsing that into the same
+ * `[]` a real empty backlog returns. `listTasksForCompany`'s "honest empty
+ * state, never fabricated" doc comment above was only ever honest about one
+ * of the two cases it actually returns `[]` for — a brand-new company with
+ * no tasks yet, and a ZeroDB outage mid-read — and every existing caller
+ * (backfill idempotency checks, the PATCH lookup, etc.) correctly wants the
+ * fail-safe `[]` either way. The founder-facing Tasks dashboard does NOT:
+ * confirmed live (`wrench`, a company with ~200 real tasks) that this read
+ * can intermittently fail both the `/query` call and the single-page
+ * fallback scan while the tasks genuinely exist, and the GET route
+ * swallowing that into `{tasks: [], counts: {...all zero}}` is a well-formed
+ * 200 response indistinguishable from a real empty backlog — #1440's
+ * load-error fix on the panel only catches a non-ok response or a thrown
+ * fetch, neither of which this is, so the panel renders "No tasks yet"
+ * for what's actually a read failure.
+ */
+export async function listTasksForCompanyWithStatus(
+  companySlug: string,
+): Promise<{ tasks: BuildTask[]; failed: boolean }> {
   const slug = String(companySlug || '').trim().toLowerCase()
-  if (!slug) return []
+  if (!slug) return { tasks: [], failed: false }
   try {
     const rows = await fetchTaskRowsPaged({ scope_key: { $regex: `::${slug}$` } })
     const tasks = rows
@@ -862,7 +886,7 @@ export async function listTasksForCompany(companySlug: string): Promise<BuildTas
     // happens AFTER collecting every page, so a company with >200 real rows
     // still gets its true newest tasks, not a second arbitrary truncation
     // back down to one page's worth.
-    return sortTasks(mergeGiteaTasks(tasks))
+    return { tasks: sortTasks(mergeGiteaTasks(tasks)), failed: false }
   } catch (e) {
     console.warn('[task-store] listTasksForCompany /query failed, falling back to a single-page scan:', (e as Error)?.name || e)
     try {
@@ -877,10 +901,10 @@ export async function listTasksForCompany(companySlug: string): Promise<BuildTas
         .filter((r) => scopeKeyBelongsToCompany(String(r?.row_data?.scope_key || ''), slug))
         .map((r) => coerceTask(r))
         .filter((t): t is BuildTask => t !== null)
-      return sortTasks(mergeGiteaTasks(tasks)).slice(0, MAX_LOAD_TASKS)
+      return { tasks: sortTasks(mergeGiteaTasks(tasks)).slice(0, MAX_LOAD_TASKS), failed: false }
     } catch (e2) {
       console.warn('[task-store] listTasksForCompany fallback scan also failed:', (e2 as Error)?.name || e2)
-      return []
+      return { tasks: [], failed: true }
     }
   }
 }

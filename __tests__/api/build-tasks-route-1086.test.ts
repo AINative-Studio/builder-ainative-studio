@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   auth: vi.fn(),
   createTask: vi.fn(),
   listTasksForCompany: vi.fn(),
+  listTasksForCompanyWithStatus: vi.fn(),
   updateTask: vi.fn(),
   isEnrolled: vi.fn(async () => false),
   getLastRun: vi.fn(async () => null),
@@ -36,6 +37,11 @@ vi.mock('@/lib/build/task-store', async () => {
     ...actual,
     createTask: h.createTask,
     listTasksForCompany: h.listTasksForCompany,
+    // GET uses listTasksForCompanyWithStatus (the honest-failure-signal read);
+    // this default implementation keeps every existing test (which only sets
+    // up `h.listTasksForCompany`) working unchanged by delegating to it, and
+    // reporting `failed: true` only when that mock rejects.
+    listTasksForCompanyWithStatus: h.listTasksForCompanyWithStatus,
     updateTask: h.updateTask,
   }
 })
@@ -65,10 +71,32 @@ const mkTask = (over: Record<string, unknown> = {}) => ({
   ...over,
 })
 
+/**
+ * GET uses `listTasksForCompanyWithStatus`, not `listTasksForCompany`
+ * directly. Every existing GET test here only sets up the latter (via
+ * `h.listTasksForCompany.mockResolvedValue/mockRejectedValue`), so this
+ * default implementation delegates to it — `failed` is true only when that
+ * mock rejects, matching the real function's own behavior. Tests that need
+ * to assert the honest-failure-signal itself call
+ * `h.listTasksForCompanyWithStatus.mockResolvedValueOnce(...)` directly,
+ * which overrides this default for that one call.
+ */
+function wireListTasksForCompanyWithStatus() {
+  h.listTasksForCompanyWithStatus.mockReset().mockImplementation(async (slug: string) => {
+    try {
+      const tasks = await h.listTasksForCompany(slug)
+      return { tasks, failed: false }
+    } catch {
+      return { tasks: [], failed: true }
+    }
+  })
+}
+
 describe('GET /api/build/tasks (#1086 — company-wide read)', () => {
   beforeEach(() => {
     h.auth.mockReset().mockResolvedValue({ user: { email: 'founderB@x.com' } })
     h.listTasksForCompany.mockReset().mockResolvedValue([])
+    wireListTasksForCompanyWithStatus()
     h.isEnrolled.mockReset().mockResolvedValue(false)
     h.getLastRun.mockReset().mockResolvedValue(null)
     h.resolveApp.mockReset().mockResolvedValue(null)
@@ -117,6 +145,35 @@ describe('GET /api/build/tasks (#1086 — company-wide read)', () => {
     expect(json.tasks).toEqual([])
   })
 
+  // The real bug this fixes: a genuine read failure (both the /query call AND
+  // its fallback scan exhausted — see listTasksForCompanyWithStatus) used to
+  // collapse into the exact same {tasks: [], counts: {...0}} shape as a real
+  // empty backlog — a well-formed 200, invisible to TasksPanel's #1440
+  // load-error check (which only catches a non-ok response or a thrown
+  // fetch). Confirmed live on `wrench`, a company with ~200 real tasks.
+  it('sets tasksLoadError: true when the read genuinely failed — not a real empty backlog', async () => {
+    h.listTasksForCompanyWithStatus.mockResolvedValueOnce({ tasks: [], failed: true })
+    const res = await GET(getReq('http://x/api/build/tasks?companyId=acme'))
+    const json = await res.json()
+    expect(json.tasksLoadError).toBe(true)
+    expect(json.tasks).toEqual([])
+    expect(json.counts.todo).toBe(0)
+  })
+
+  it('tasksLoadError is false for a genuine empty backlog (a brand-new company)', async () => {
+    h.listTasksForCompanyWithStatus.mockResolvedValueOnce({ tasks: [], failed: false })
+    const res = await GET(getReq('http://x/api/build/tasks?companyId=acme'))
+    const json = await res.json()
+    expect(json.tasksLoadError).toBe(false)
+  })
+
+  it('tasksLoadError is false when the read succeeds with real tasks', async () => {
+    h.listTasksForCompany.mockResolvedValue([mkTask({ id: 'a' })])
+    const res = await GET(getReq('http://x/api/build/tasks?companyId=acme'))
+    const json = await res.json()
+    expect(json.tasksLoadError).toBe(false)
+  })
+
   it('still filters by ?stage= on the company-wide list', async () => {
     h.listTasksForCompany.mockResolvedValue([
       mkTask({ id: 'a', stage: 'todo' }),
@@ -132,6 +189,7 @@ describe('GET /api/build/tasks — giteaIssueUrl (#1912)', () => {
   beforeEach(() => {
     h.auth.mockReset().mockResolvedValue({ user: { email: 'founderA@x.com' } })
     h.listTasksForCompany.mockReset().mockResolvedValue([])
+    wireListTasksForCompanyWithStatus()
     h.isEnrolled.mockReset().mockResolvedValue(false)
     h.getLastRun.mockReset().mockResolvedValue(null)
     h.resolveApp.mockReset().mockResolvedValue(null)
@@ -174,6 +232,7 @@ describe('GET /api/build/tasks — completionKind/completedBreakdown (#2115)', (
   beforeEach(() => {
     h.auth.mockReset().mockResolvedValue({ user: { email: 'founderA@x.com' } })
     h.listTasksForCompany.mockReset().mockResolvedValue([])
+    wireListTasksForCompanyWithStatus()
     h.isEnrolled.mockReset().mockResolvedValue(false)
     h.getLastRun.mockReset().mockResolvedValue(null)
     h.resolveApp.mockReset().mockResolvedValue(null)
@@ -206,6 +265,7 @@ describe('GET /api/build/tasks — staleDecomposedTaskIds (#2238)', () => {
   beforeEach(() => {
     h.auth.mockReset().mockResolvedValue({ user: { email: 'founderA@x.com' } })
     h.listTasksForCompany.mockReset().mockResolvedValue([])
+    wireListTasksForCompanyWithStatus()
     h.isEnrolled.mockReset().mockResolvedValue(false)
     h.getLastRun.mockReset().mockResolvedValue(null)
     h.resolveApp.mockReset().mockResolvedValue(null)

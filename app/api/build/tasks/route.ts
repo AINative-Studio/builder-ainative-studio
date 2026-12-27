@@ -45,6 +45,7 @@ import { deriveOwnerKey, chatScopeKey } from '@/lib/build/chat-store'
 import {
   createTask,
   listTasksForCompany,
+  listTasksForCompanyWithStatus,
   updateTask,
   countByStage,
   countCompletedByKind,
@@ -88,13 +89,17 @@ export async function GET(request: NextRequest) {
   const companyId = String(params.get('companyId') || params.get('chatId') || '').slice(0, 80)
   const stage = params.get('stage')
   const slug = companyId.trim()
-  if (!slug) return Response.json({ tasks: [], counts: countByStage([]), stages: STAGE_META })
+  if (!slug) return Response.json({ tasks: [], counts: countByStage([]), stages: STAGE_META, tasksLoadError: false })
 
   // Persisted tasks (company-wide, #1086) + the synthetic "Recurring" task
   // that reflects the REAL nightly loop (#55 req 5). Both reads degrade to
-  // empty/false on failure.
-  const [persisted, enrolled, lastRun, app] = await Promise.all([
-    listTasksForCompany(slug).catch(() => []),
+  // empty/false on failure. `tasksLoadFailed` (new) tells a genuine read
+  // failure apart from a real empty backlog — confirmed live that both can
+  // render the exact same {tasks: [], counts: {...0}} shape otherwise, which
+  // TasksPanel's own #1440 load-error fix can't catch (it's a well-formed 200,
+  // not a non-ok response or a thrown fetch).
+  const [{ tasks: persisted, failed: tasksLoadFailed }, enrolled, lastRun, app] = await Promise.all([
+    listTasksForCompanyWithStatus(slug).catch(() => ({ tasks: [], failed: true })),
     isEnrolled(companyId).catch(() => false),
     getLastRun(companyId).catch(() => null),
     resolveApp(slug).catch(() => null),
@@ -128,6 +133,9 @@ export async function GET(request: NextRequest) {
     completedBreakdown: countCompletedByKind(all),
     staleDecomposedTaskIds: staleDecomposedParents(all).map((t) => t.id),
     stages: STAGE_META,
+    // See the module doc above re: `tasksLoadFailed` — true only when the
+    // persisted-task read genuinely failed, never for a real empty backlog.
+    tasksLoadError: tasksLoadFailed,
   })
 }
 
