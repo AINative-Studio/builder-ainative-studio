@@ -1208,6 +1208,46 @@ describe('listTasksForCompanyWithStatus — honest failure signal (fixes a found
   })
 })
 
+// Live-confirmed this run: the same company's scope_key regex, queried
+// seconds apart, returned 392 -> 200 -> 0 -> 0 real rows (ridgeline) and
+// 322 -> 200 -> 0 (groundwork) — a well-formed 200 /query response whose
+// BODY is itself transiently wrong, which neither zerodbRequest's own
+// retries (HTTP-status-only) nor #2753's `failed` flag (thrown/null-only)
+// can catch. fetchTaskRowsPaged now retries page 0 specifically when it
+// comes back empty, before trusting that as a real empty backlog.
+describe('listTasksForCompanyWithStatus — retries a transiently-empty first page before trusting it (live flapping found this run)', () => {
+  beforeEach(() => { process.env.ZERODB_API_KEY = 'k' })
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+  it('recovers the real tasks when the first /query attempt returns an empty body but a retry returns the real rows', async () => {
+    let call = 0
+    const fn = vi.fn(async () => {
+      call++
+      if (call === 1) return { ok: true, status: 200, json: async () => ({ data: [] }) }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: [{ row_data: { id: 'a', title: 'real task', scope_key: 'founder@x.com::acme' } }],
+        }),
+      }
+    })
+    vi.stubGlobal('fetch', fn)
+    const result = await listTasksForCompanyWithStatus('acme')
+    expect(result.failed).toBe(false)
+    expect(result.tasks.map((t) => t.id)).toEqual(['a'])
+    expect(fn).toHaveBeenCalledTimes(2)
+  })
+
+  it('still reports a genuinely empty backlog as empty once every retry attempt also returns []', async () => {
+    const fn = mockFetch(() => ({ ok: true, json: () => ({ data: [] }) }))
+    const result = await listTasksForCompanyWithStatus('acme')
+    expect(result).toEqual({ tasks: [], failed: false })
+    // page 0's original attempt + EMPTY_FIRST_PAGE_RETRY_ATTEMPTS (2) retries.
+    expect(fn).toHaveBeenCalledTimes(3)
+  })
+})
+
 describe('listTasksForCompany (#1086), continued', () => {
   beforeEach(() => { process.env.ZERODB_API_KEY = 'k' })
   afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
