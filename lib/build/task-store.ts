@@ -728,38 +728,69 @@ const MAX_TASK_SCAN_PAGES = 10
  * idempotency check like hasOpenTaskForReason() mistaking "query failed" for
  * "no existing task" and filing a duplicate backlog item.
  */
+// A single page-0 attempt returning a well-formed, non-null, genuinely EMPTY
+// row array is indistinguishable at this point from a real empty backlog —
+// but confirmed LIVE (this run) that it is sometimes neither: querying the
+// exact same scope_key regex for the exact same real company, seconds apart,
+// returned 392, then 200, then 0, then 0 rows across four consecutive calls
+// (ridgeline), and 322, then 200, then 0 on a second company (groundwork).
+// `zerodbRequest`'s own `retries` option only retries a non-2xx HTTP status
+// or a thrown network error — a 200 response whose BODY is transiently wrong
+// sails straight through untouched, which is exactly this failure. #2753's
+// `failed` flag can't catch it either, since no call here ever throws or
+// returns null. Retrying page 0 specifically when it comes back empty fixes
+// most of this without slowing down the one case that must stay fast: a
+// genuinely new, empty company, where every attempt correctly returns [] and
+// the couple of extra round trips are wasted but cheap. No artificial delay
+// between attempts — this runs on a live, founder-facing dashboard request
+// (and a fire-and-forget webhook sync, see gitea-task-sync-e2e-1086.test.ts),
+// so a real page-0 retry gets its spacing for free from the actual network
+// round trip rather than from an added sleep that would only cost latency
+// a real visitor/webhook caller would feel.
+const EMPTY_FIRST_PAGE_RETRY_ATTEMPTS = 2
+const EMPTY_FIRST_PAGE_RETRY_DELAY_MS = 0
+
+async function queryTaskPage(filters: Record<string, unknown>, skip: number, isFirstPage: boolean): Promise<any[]> {
+  const result: any = isFirstPage
+    ? await (async () => {
+        const r = await zerodbRequest(
+          'POST',
+          `/v1/projects/${PROJECT_ID}/database/tables/${TABLE_NAME}/query`,
+          { filters, limit: MAX_LOAD_TASKS, skip },
+          { retries: 1 },
+        )
+        if (r === null) {
+          throw new Error('[task-store] fetchTaskRowsPaged /query returned null (request failed)')
+        }
+        return r
+      })()
+    : await (async () => {
+        try {
+          return await zerodbRequest(
+            'POST',
+            `/v1/projects/${PROJECT_ID}/database/tables/${TABLE_NAME}/query`,
+            { filters, limit: MAX_LOAD_TASKS, skip },
+            { retries: 1 },
+          )
+        } catch {
+          return null
+        }
+      })()
+  return Array.isArray(result) ? result : result?.data || result?.rows || []
+}
+
 async function fetchTaskRowsPaged(filters: Record<string, unknown>): Promise<any[]> {
   const seen = new Set<string>()
   const all: any[] = []
   for (let page = 0; page < MAX_TASK_SCAN_PAGES; page++) {
     const skip = page * MAX_LOAD_TASKS
-    const result: any =
-      page === 0
-        ? await (async () => {
-            const r = await zerodbRequest(
-              'POST',
-              `/v1/projects/${PROJECT_ID}/database/tables/${TABLE_NAME}/query`,
-              { filters, limit: MAX_LOAD_TASKS, skip },
-              { retries: 1 },
-            )
-            if (r === null) {
-              throw new Error('[task-store] fetchTaskRowsPaged /query returned null (request failed)')
-            }
-            return r
-          })()
-        : await (async () => {
-            try {
-              return await zerodbRequest(
-                'POST',
-                `/v1/projects/${PROJECT_ID}/database/tables/${TABLE_NAME}/query`,
-                { filters, limit: MAX_LOAD_TASKS, skip },
-                { retries: 1 },
-              )
-            } catch {
-              return null
-            }
-          })()
-    const rows: any[] = Array.isArray(result) ? result : result?.data || result?.rows || []
+    let rows = await queryTaskPage(filters, skip, page === 0)
+    if (page === 0) {
+      for (let attempt = 0; attempt < EMPTY_FIRST_PAGE_RETRY_ATTEMPTS && rows.length === 0; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, EMPTY_FIRST_PAGE_RETRY_DELAY_MS))
+        rows = await queryTaskPage(filters, skip, true)
+      }
+    }
     let newCount = 0
     for (const r of rows) {
       const key = String(r?.row_id ?? r?.row_data?.id ?? JSON.stringify(r))
