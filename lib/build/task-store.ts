@@ -924,7 +924,24 @@ export async function updateTask(
   },
 ): Promise<boolean> {
   if (!scopeKey || !id) return false
-  const patchFields: Record<string, unknown> = { updated_at: new Date().toISOString() }
+  const patchFields: Record<string, unknown> = {}
+  // #2751 — task-resolution-loop.ts's hasBeenAttempted()/isStarved() treat
+  // `updatedAt > createdAt` as proof a task has had a real resolveTask()
+  // attempt (every genuine attempt does change stage and/or output). This
+  // function used to stamp a fresh updated_at on EVERY patch, including the
+  // metadata-only ones task-resolver.ts's openIssueForNewTask() and the
+  // Gitea-issue-backfill sweep make (giteaIssueNumber/giteaIssueError,
+  // neither touching stage/output) — confirmed live on driftly's own #2157
+  // repro task (t_mxlhjpiu_mt6646): its updatedAt jumped to 2026-12-24
+  // alongside 4 sibling tasks' updatedAt, all ~2s apart, with stage still
+  // `todo` — a bulk metadata sweep, not a resolution attempt — which then
+  // permanently misclassified it as "already attempted" and dropped it
+  // behind every fresh task in the nightly FIFO queue, matching #2304's
+  // "tasks created but never completed" pattern on a specific, reproducible
+  // example. Only a patch that actually represents a resolution-loop touch
+  // (a stage transition, or new output) may advance updated_at now.
+  const isResolutionAttemptTouch = patch.stage != null || patch.output != null
+  if (isResolutionAttemptTouch) patchFields.updated_at = new Date().toISOString()
   if (patch.stage != null) patchFields.stage = normalizeStage(patch.stage)
   if (patch.output != null) patchFields.output = String(patch.output).slice(0, 8000)
   if (patch.taskId !== undefined) patchFields.task_id = patch.taskId
@@ -932,8 +949,8 @@ export async function updateTask(
   if (patch.giteaBranch !== undefined) patchFields.gitea_branch = patch.giteaBranch
   if (patch.giteaIssueError !== undefined) patchFields.gitea_issue_error = patch.giteaIssueError
   if (patch.retryCount !== undefined) patchFields.retry_count = patch.retryCount
-  // Nothing to change beyond the timestamp → treat as a no-op success.
-  if (Object.keys(patchFields).length === 1) return true
+  // Nothing to change at all → treat as a no-op success.
+  if (Object.keys(patchFields).length === 0) return true
   try {
     // #2312 — a company/owner scope with >MAX_LOAD_TASKS real rows could
     // have `id` sitting outside whichever arbitrary 200-row window the

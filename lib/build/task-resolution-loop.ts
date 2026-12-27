@@ -96,12 +96,25 @@ export function isStaleInProgress(
  * attempt that deferred it back to `todo` (a Gitea-400 "Stuck" repo, a
  * Bedrock/Anthropic failure, a timeout — see raceTaskResolution's defer
  * paths below), as opposed to a task nothing has ever touched.
- * updateTask() (task-store.ts) unconditionally stamps a fresh `updatedAt` on
- * every write, including every defer-back-to-`todo` write, so a task that
+ * updateTask() (task-store.ts) stamps a fresh `updatedAt` only on a patch
+ * that actually touches `stage` and/or `output` — every real resolution
+ * attempt does both at least once (todo → in_progress → completed/failed,
+ * or a defer-back-to-`todo` with an output explaining why) — so a task that
  * has been attempted at least once always has `updatedAt` strictly after
- * `createdAt`; a genuinely untouched task has them equal (or close enough
- * that any drift is sub-millisecond serialization noise, never the seconds
- * a real attempt takes).
+ * `createdAt`; a genuinely untouched task has them equal.
+ *
+ * #2751 — this used to say updateTask() stamps `updatedAt` on "every write"
+ * unconditionally, which was true but hid a real bug: several legitimate,
+ * non-resolution writes (task-resolver.ts's openIssueForNewTask() setting
+ * giteaIssueNumber/giteaIssueError, and the Gitea-issue-backfill sweep that
+ * now runs inside the nightly loop) also went through updateTask() and so
+ * also bumped `updatedAt` — silently marking a task "already attempted" the
+ * moment its Gitea issue got backfilled, even though resolveTask() had
+ * never run on it. Confirmed live on driftly's own #2157 repro task: its
+ * `updatedAt` jumped from a 2026-12-13 Gitea-backfill touch, permanently
+ * demoting a real, still-unfixed founder-facing compliance gap behind every
+ * fresh task in the FIFO queue. updateTask() now only advances `updatedAt`
+ * for a stage/output-bearing patch, so this invariant is actually true.
  */
 export function hasBeenAttempted(task: Pick<BuildTask, 'createdAt' | 'updatedAt'>): boolean {
   const created = Date.parse(task.createdAt || '')
