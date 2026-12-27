@@ -95,6 +95,17 @@ export function TasksPanel({ companyId }: { companyId: string }) {
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`load failed: ${r.status}`))))
       .then((d) => {
         if (!alive) return
+        // #1086 follow-up: a genuine read failure on the SERVER side (e.g. a
+        // ZeroDB hiccup) can still come back as a well-formed 200 with
+        // `{tasks: [], counts: {...0}}` — identical to a real empty backlog,
+        // and invisible to the non-ok/thrown-fetch check above. `tasksLoadError`
+        // is the server's own honest signal for that case; treat it the same
+        // as this panel's other load failures rather than "No tasks yet".
+        if (d?.tasksLoadError) {
+          setLoadError(true)
+          setLoaded(true)
+          return
+        }
         setTasks(Array.isArray(d?.tasks) ? d.tasks : [])
         setCounts(d?.counts && typeof d.counts === 'object' ? d.counts : {})
         setCompletedBreakdown(

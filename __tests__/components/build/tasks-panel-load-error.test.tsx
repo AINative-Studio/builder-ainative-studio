@@ -74,6 +74,23 @@ describe('TasksPanel — load failure vs. genuine empty backlog', () => {
     expect(q('tasks-error')).toBeFalsy()
   })
 
+  // The real bug this fixes: a genuine server-side read failure (both the
+  // /query call AND its fallback scan exhausted) used to come back as a
+  // well-formed `{ok: true, tasks: [], counts: {...0}}` — identical to the
+  // test above's real-empty-backlog response — so this panel's non-ok/
+  // thrown-fetch check never caught it, and a founder with a real backlog
+  // saw "No tasks yet" during a transient outage. `tasksLoadError` is the
+  // server's own honest signal for that case.
+  it('shows the honest error state when the server reports tasksLoadError:true, even on an ok:true response', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ tasks: [], counts: {}, tasksLoadError: true }) }) as any))
+
+    render(<TasksPanel companyId="wrench" />)
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+
+    expect(q('tasks-error')).toBeTruthy()
+    expect(q('tasks-empty')).toBeFalsy()
+  })
+
   it('clears a prior error once a retry (company change) succeeds', async () => {
     const fetchMock = vi.fn(async (url: string) => {
       if (String(url).includes('companyId=broken')) {
