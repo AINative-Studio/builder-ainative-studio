@@ -190,6 +190,21 @@ export const TRACKED_COMPANIES: TrackedSingleFileCompany[] = [
   { label: 'ecommerce-product-page', chatId: 'CoWsfKPVRE-Cv6WibBTwQ', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-24.' },
   { label: 'blog-with-articles', chatId: 'I9Y81MMBnzERa2JP5wa6e', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-24.' },
   { label: 'music-player', chatId: 'WCX1pPXC5vsDZ81bkt_Px', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-24.' },
+  // Added from the overnight render-integrity loop's 2026-12-27 fresh-sample
+  // sweep (scripts/sample-fresh-showcase-companies.ts, 15 random entries,
+  // not a full-showcase pass like #2743's) — a random 9/15 came back
+  // confirmed_broken_single_file; 2 of those (saas-landing-page,
+  // cody-final-verify-760b) were already tracked above under #2280, these
+  // 7 were not. Cross-checked by exact chatId against every issue body in
+  // the repo (open+closed) before adding — none existed. Re-verified live
+  // against `?_r=25` immediately before this commit.
+  { label: 'a-field-service-management-platform-fwl55o', chatId: 'fwl55oWgsEfLox4rITOch', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
+  { label: 'test-idea-for-real-durability-verification-hj61_s', chatId: 'hj61_s6QHS-vR6OB7GBX9', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
+  { label: 'a-b2b-sales-crm-for-roofing-contractors-run-FlMsOG', chatId: 'FlMsOG6W-9ZTK9_gfa3cq', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
+  { label: 'flo-dNDsSH', chatId: 'dNDsSH1N9kbX2ZxnE-qOP', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
+  { label: 'managing-live-and-on-demand-video-wCmYGN', chatId: 'wCmYGNHACE-FblCI9V9NO', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
+  { label: 'ridgeline-zA6_RC', chatId: 'zA6_RCH-Bd4JmlpwxJ5xM', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
+  { label: 'luminary-xW3lIi', chatId: 'xW3lIi44cTNLYsOdeOUzj', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
 ]
 
 async function fetchPreviewHtml(chatId: string, fetchQuery?: string): Promise<string> {
