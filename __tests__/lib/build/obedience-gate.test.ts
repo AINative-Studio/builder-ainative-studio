@@ -512,6 +512,39 @@ function App(){
     expect(hasFakeLeadCaptureGap(code)).toBe(false)
   })
 
+  // THE BUG (finio, found live 2026-12-28, filed as #2760): the hero
+  // waitlist form passes no `type` prop to the shadcn `<Input>` wrapper at
+  // all (same driftly-class gap as FAKE_SUBMITTED_FLAG_NO_TYPE_ATTR above)
+  // AND its placeholder is the bare word "Enter your email" — no `@` and no
+  // domain-shaped suffix, so neither existing hasEmailInput alternative
+  // matched and this whole check never ran against a form confirmed live to
+  // never persist a single submitted email.
+  const FAKE_SUBMITTED_FLAG_BARE_EMAIL_PLACEHOLDER = `
+function Hero(){
+  const [email, setEmail] = useState('')
+  const [submitted, setSubmitted] = useState(false)
+  const handleSubmit = () => {
+    if (email.trim() && email.includes('@')) {
+      setSubmitted(true)
+      setEmail('')
+      setTimeout(() => setSubmitted(false), 3000)
+    }
+  }
+  return (<Input placeholder="Enter your email" value={email} onChange={(e) => setEmail(e.target.value)} onSubmit={handleSubmit} />)
+}`
+
+  it('THE BUG (finio, 2026-12-28): flags a fake lead-capture form with a bare "email"-worded placeholder and no type="email" attribute at all', () => {
+    expect(hasFakeLeadCaptureGap(FAKE_SUBMITTED_FLAG_BARE_EMAIL_PLACEHOLDER)).toBe(true)
+  })
+
+  it('does NOT treat a bare "email"-worded placeholder as an email input when there is no submit handler at all', () => {
+    const code = `
+function Hero(){
+  return (<Input placeholder="Enter your email" disabled />)
+}`
+    expect(hasFakeLeadCaptureGap(code)).toBe(false)
+  })
+
   // THE BUG (yani, found live 2026-12-24): the footer newsletter form has a
   // real `type="email"` input and a real submit handler named
   // `handleSubscribe` (wired via the input's onKeyDown, not a <form>
