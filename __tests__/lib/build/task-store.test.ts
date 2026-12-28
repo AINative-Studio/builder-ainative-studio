@@ -1243,8 +1243,62 @@ describe('listTasksForCompanyWithStatus — retries a transiently-empty first pa
     const fn = mockFetch(() => ({ ok: true, json: () => ({ data: [] }) }))
     const result = await listTasksForCompanyWithStatus('acme')
     expect(result).toEqual({ tasks: [], failed: false })
-    // page 0's original attempt + EMPTY_FIRST_PAGE_RETRY_ATTEMPTS (2) retries.
-    expect(fn).toHaveBeenCalledTimes(3)
+    // page 0's original attempt + EMPTY_FIRST_PAGE_RETRY_ATTEMPTS (2) retries,
+    // then the fallback /rows corroboration scan added below.
+    expect(fn).toHaveBeenCalledTimes(4)
+  })
+})
+
+// Live-confirmed this run (wrench/lumeo/tidemark, every one a real company
+// with a populated backlog): #2758/#2759's page-0 retry — 2 extra immediate
+// re-queries, no delay — does not catch every transient-empty window. Three
+// SEPARATE HTTP requests to the real /api/build/tasks endpoint, each several
+// seconds apart, returned 200 -> 199 -> 0 real rows for the same company.
+// Since fetchTaskRowsPaged's own retries had already run to exhaustion
+// inside each of those requests and still came back empty, the fix has to
+// live one level up: cross-check the independent /rows fallback scan (a
+// different endpoint/shape, already used below for a *thrown* /query
+// failure) before trusting a well-formed-but-empty /query result as a real
+// empty backlog.
+describe('listTasksForCompanyWithStatus — corroborates a well-formed-but-empty result against the fallback scan (live flapping found this run, #2758/#2759 was not sufficient)', () => {
+  beforeEach(() => { process.env.ZERODB_API_KEY = 'k' })
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+  it('recovers the real tasks from the fallback /rows scan when /query is empty on every retry', async () => {
+    const fn = vi.fn(async (url: string) => {
+      if (String(url).includes('/rows?limit=')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ data: [{ row_data: { id: 'a', title: 'real task', scope_key: 'founder@x.com::acme' } }] }),
+        }
+      }
+      // Every /query attempt (page 0 + its retries) comes back well-formed but empty.
+      return { ok: true, status: 200, json: async () => ({ data: [] }) }
+    })
+    vi.stubGlobal('fetch', fn)
+    const result = await listTasksForCompanyWithStatus('acme')
+    expect(result.failed).toBe(false)
+    expect(result.tasks.map((t) => t.id)).toEqual(['a'])
+  })
+
+  it('still reports a genuine empty backlog once BOTH the /query retries and the fallback scan agree on empty', async () => {
+    const fn = mockFetch(() => ({ ok: true, json: () => ({ data: [] }) }))
+    const result = await listTasksForCompanyWithStatus('acme')
+    expect(result).toEqual({ tasks: [], failed: false })
+    // page 0 + 2 retries on /query, then the fallback /rows corroboration scan.
+    expect(fn).toHaveBeenCalledTimes(4)
+  })
+
+  it('does not flag `failed: true` just because the corroboration scan itself could not respond — the /query result already came back well-formed', async () => {
+    let call = 0
+    const fn = vi.fn(async (url: string) => {
+      call++
+      if (String(url).includes('/rows?limit=')) throw new Error('corroboration probe down')
+      return { ok: true, status: 200, json: async () => ({ data: [] }) }
+    })
+    vi.stubGlobal('fetch', fn)
+    expect(await listTasksForCompanyWithStatus('acme')).toEqual({ tasks: [], failed: false })
   })
 })
 
