@@ -18,7 +18,13 @@ export const AINATIVE_OAUTH = {
   authorizeUrl: `${AINATIVE_API_BASE_URL}/oauth/authorize`,
   tokenUrl: `${AINATIVE_API_BASE_URL}/v1/oauth/token`,
   userinfoUrl: `${AINATIVE_API_BASE_URL}/oauth/userinfo`,
-  scope: 'openid profile email',
+  // `billing` (core#13622) lets our real billing-portal call
+  // (app/api/build/subscription/portal/route.ts, which sends this exact
+  // session token to core's POST /api/v1/billing/portal) satisfy core's
+  // OAuth scope-enforcement check (core#13386) once it's turned on.
+  // Without it, that token could never cover the billing route no matter
+  // what scope existed to request -- this is the fix for that gap.
+  scope: 'openid profile email billing',
 } as const
 
 /** OAuth client id for the builder — registered in core's oauth_clients. */
