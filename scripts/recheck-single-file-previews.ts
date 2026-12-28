@@ -205,6 +205,17 @@ export const TRACKED_COMPANIES: TrackedSingleFileCompany[] = [
   { label: 'managing-live-and-on-demand-video-wCmYGN', chatId: 'wCmYGNHACE-FblCI9V9NO', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
   { label: 'ridgeline-zA6_RC', chatId: 'zA6_RCH-Bd4JmlpwxJ5xM', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
   { label: 'luminary-xW3lIi', chatId: 'xW3lIi44cTNLYsOdeOUzj', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
+  {
+    label: 'make-an-app-that-helps-people-study-for-8mMmg0',
+    chatId: '8mMmg0NfoJy9kQsPTiJsG',
+    issueRef: '#2767',
+    fetchQuery: '_r=25',
+    note:
+      'validation-failed (not retries-exhausted): real syntax error at line 558 — ' +
+      'an incomplete ternary with no else branch (`style={cond ? { ... }}`). ' +
+      'Found via an untracked-diff sweep against main plus the open tracking ' +
+      'PRs #2766 and #2757. New confirmation 2026-12-28.',
+  },
 ]
 
 async function fetchPreviewHtml(chatId: string, fetchQuery?: string): Promise<string> {
