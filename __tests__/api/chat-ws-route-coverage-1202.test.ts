@@ -1328,6 +1328,99 @@ describe('POST /api/chat-ws — route-level coverage (#1202)', () => {
     expect(openIssueForNewTaskMock).not.toHaveBeenCalled()
   })
 
+  it('#1951-class fix (finio/#2760): files a SEPARATE task for each co-occurring obedience-gate reason, not just reasons[0]', async () => {
+    checkObedienceImpl = () => ({
+      ok: false,
+      persistenceGap: false,
+      aikitGaps: [],
+      primitiveComplianceGaps: [],
+      visitorTrackingGap: true,
+      fakeLeadCaptureGap: true,
+      alertInLeadCaptureGap: false,
+      fakeButtonGap: false,
+      hardcodedToggleGap: false,
+      axLandmarkGap: false,
+      axManifestGap: false,
+      axJsonLdGap: false,
+      axSkipNavGap: false,
+      axNavLabelGap: false,
+      axSectionLabelGap: false,
+      axAgentAttributesGap: false,
+      axComplexWidgetRoleGap: false,
+      reasons: [
+        'Email/waitlist capture form never persists the email it collects — must save via /api/db.',
+        'Landing/home page never fires the mandated visitor-tracking beacon (POST /api/db/visitors on mount).',
+      ],
+    })
+    resolveAppByChatIdMock.mockResolvedValueOnce({ slug: 'finio', ownerEmail: 'founder@example.com', gitOrg: 'finio-org' })
+    const { createTask } = await import('@/lib/build/task-store')
+    const { POST } = await import('@/app/api/chat-ws/route')
+    const req = mockJsonRequest('http://localhost/api/chat-ws', {
+      message: 'Build a todo app',
+      chatId: 'chat-with-known-app',
+    })
+    const res = await POST(req)
+    await drainSSE(res)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(createTask).toHaveBeenCalledTimes(2)
+    expect(createTask).toHaveBeenCalledWith(
+      'founder@example.com:finio',
+      expect.objectContaining({
+        title: 'Fix generation compliance gap: Email/waitlist capture form never persists the email it collects — must save via /api/db.',
+        detail: 'Email/waitlist capture form never persists the email it collects — must save via /api/db.',
+      }),
+    )
+    expect(createTask).toHaveBeenCalledWith(
+      'founder@example.com:finio',
+      expect.objectContaining({
+        title:
+          'Fix generation compliance gap: Landing/home page never fires the mandated visitor-tracking beacon (POST /api/db/visitors on mount).',
+        detail: 'Landing/home page never fires the mandated visitor-tracking beacon (POST /api/db/visitors on mount).',
+      }),
+    )
+  })
+
+  it('#1951-class fix: a reason already tracked by an existing open task does not block a SIBLING co-occurring reason from being filed', async () => {
+    checkObedienceImpl = () => ({
+      ok: false,
+      persistenceGap: false,
+      aikitGaps: [],
+      primitiveComplianceGaps: [],
+      visitorTrackingGap: true,
+      fakeLeadCaptureGap: true,
+      alertInLeadCaptureGap: false,
+      fakeButtonGap: false,
+      hardcodedToggleGap: false,
+      axLandmarkGap: false,
+      axManifestGap: false,
+      axJsonLdGap: false,
+      axSkipNavGap: false,
+      axNavLabelGap: false,
+      axSectionLabelGap: false,
+      axAgentAttributesGap: false,
+      axComplexWidgetRoleGap: false,
+      reasons: ['reason A', 'reason B'],
+    })
+    resolveAppByChatIdMock.mockResolvedValueOnce({ slug: 'acme-co', ownerEmail: 'founder@example.com', gitOrg: 'acme-org' })
+    const { createTask, listTasks } = await import('@/lib/build/task-store')
+    ;(listTasks as any).mockResolvedValueOnce([
+      { id: 'task-0', title: 'Fix generation compliance gap: reason A', stage: 'todo' },
+    ])
+    const { POST } = await import('@/app/api/chat-ws/route')
+    const req = mockJsonRequest('http://localhost/api/chat-ws', {
+      message: 'Build a todo app',
+      chatId: 'chat-with-known-app',
+    })
+    const res = await POST(req)
+    await drainSSE(res)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(createTask).toHaveBeenCalledTimes(1)
+    expect(createTask).toHaveBeenCalledWith(
+      'founder@example.com:acme-co',
+      expect.objectContaining({ title: 'Fix generation compliance gap: reason B' }),
+    )
+  })
+
   it('serves the request role + landingPageOnly flag through to the obedience gate options', async () => {
     const { POST } = await import('@/app/api/chat-ws/route')
     const req = mockJsonRequest('http://localhost/api/chat-ws', {
