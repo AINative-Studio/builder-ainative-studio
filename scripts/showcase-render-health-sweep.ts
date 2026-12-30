@@ -191,6 +191,20 @@ async function sweepOne(entry: ShowcaseEntry): Promise<SweepRow> {
 // entries the concurrent pass couldn't resolve; a genuinely no-files-map
 // (single-file-preview) company still 404s here too, so this only
 // reclassifies real false positives.
+//
+// 2026-12-30 follow-up: a single isolated attempt still isn't always
+// enough — a live re-check of `shingle` (a known flagship, hasCode=true)
+// came back 404, 404, then 200 across three *serial* requests 2s apart,
+// so some false positives survive even zero concurrency and need more
+// than one retry to clear. A 15-company sample this run found 5/15
+// (shingle, ridgeline-`ZqFUm2`, beanfolk, freightpulse, ember-box) were
+// still stably 200 on a plain follow-up curl after this pass had already
+// given up and left them as `no_files_map`, while the other 10/15 were
+// stably 404 across repeated checks and all already appear in
+// `recheck-single-file-previews.ts`'s tracked list — i.e. genuine
+// single-file-preview companies, not false positives. So reuse the same
+// `fetchGenerationFiles` retry helper (4 attempts, 1.5s apart) here too,
+// instead of a single `fetchGenerationFilesOnce` call, to close that gap.
 async function reverifyNoFilesMapInIsolation(rows: SweepRow[], entries: ShowcaseEntry[]): Promise<void> {
   const entryByChatId = new Map(entries.map((e) => [e.chatId, e]))
   const candidates = rows.filter((r) => r.disposition === 'no_files_map' && entryByChatId.get(r.chatId)?.hasCode)
@@ -198,7 +212,7 @@ async function reverifyNoFilesMapInIsolation(rows: SweepRow[], entries: Showcase
   console.log(`\n[showcase-render-health-sweep] re-verifying ${candidates.length} no_files_map result(s) one at a time (no concurrency)...`)
   let reclassified = 0
   for (const row of candidates) {
-    const files = await fetchGenerationFilesOnce(row.chatId)
+    const files = await fetchGenerationFiles(row.chatId)
     if (!files || Object.keys(files).length === 0) continue
     const result = checkRenderHealth(files)
     if (!result.hasFilesMap) continue
