@@ -205,6 +205,14 @@ export const TRACKED_COMPANIES: TrackedSingleFileCompany[] = [
   { label: 'managing-live-and-on-demand-video-wCmYGN', chatId: 'wCmYGNHACE-FblCI9V9NO', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
   { label: 'ridgeline-zA6_RC', chatId: 'zA6_RCH-Bd4JmlpwxJ5xM', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
   { label: 'luminary-xW3lIi', chatId: 'xW3lIi44cTNLYsOdeOUzj', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
+  // Added from a separate hourly-loop run's `sample-fresh-showcase-companies.ts
+  // --count 15` sweep (2026-12-27) — 2 of the 4 confirmed-broken companies
+  // that run found were not already tracked anywhere (exact-string checked
+  // against every issue's body and comments, not just GitHub's fuzzy
+  // search, per #2330's note on false positives). The other 2
+  // (`issue761-verify`, `analytics-dashboard`) are already tracked above.
+  { label: 'fndry', chatId: 'Ne1oNTs-AUYrqrgEi3bHI', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
+  { label: 'vela', chatId: 'y8Nx8L4fBQF-HVHb7XLBX', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
 ]
 
 async function fetchPreviewHtml(chatId: string, fetchQuery?: string): Promise<string> {
