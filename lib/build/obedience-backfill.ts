@@ -146,11 +146,11 @@ function codeForObedienceCheck(gen: {
 }
 
 /** Same title format #1140's chat-ws createTask() call uses, so idempotency matching works identically either way. */
-function taskTitleFor(reason: string): string {
+export function taskTitleFor(reason: string): string {
   return `Fix generation compliance gap: ${reason}`
 }
 
-function hasOpenTaskForReason(
+export function hasOpenTaskForReason(
   existing: { stage: string; title: string; giteaIssueNumber?: number | null }[],
   reason: string,
 ): boolean {

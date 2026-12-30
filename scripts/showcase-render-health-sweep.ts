@@ -176,11 +176,74 @@ async function sweepOne(entry: ShowcaseEntry): Promise<SweepRow> {
   }
 }
 
+// #2773 — the in-fetch retry above (NO_FILES_RETRY_ATTEMPTS) still issues
+// every attempt from inside the CONCURRENCY=5 batch, so a chatId stuck
+// behind contention on attempt 1 is usually still behind contention on
+// attempts 2-4 a few seconds later — the retry burns latency without
+// fixing the false positive. A 2026-12-29 run found this had gotten much
+// worse than the single-digit false positives #2750 was written for:
+// two independent full sweeps both landed on 106-113/161 "no_files_map",
+// more than double the 45/161 baseline from 2026-12-21, while 5 isolated
+// single-request checks (no concurrency at all) against previously-clean
+// flagship companies (wrench, zova, silo, shingle, crumble) each returned
+// a real files map on the very first try. So the fix is a second, fully
+// serial pass — one chatId at a time, zero concurrency — over only the
+// entries the concurrent pass couldn't resolve; a genuinely no-files-map
+// (single-file-preview) company still 404s here too, so this only
+// reclassifies real false positives.
+//
+// 2026-12-30 follow-up: a single isolated attempt still isn't always
+// enough — a live re-check of `shingle` (a known flagship, hasCode=true)
+// came back 404, 404, then 200 across three *serial* requests 2s apart,
+// so some false positives survive even zero concurrency and need more
+// than one retry to clear. A 15-company sample this run found 5/15
+// (shingle, ridgeline-`ZqFUm2`, beanfolk, freightpulse, ember-box) were
+// still stably 200 on a plain follow-up curl after this pass had already
+// given up and left them as `no_files_map`, while the other 10/15 were
+// stably 404 across repeated checks and all already appear in
+// `recheck-single-file-previews.ts`'s tracked list — i.e. genuine
+// single-file-preview companies, not false positives. So reuse the same
+// `fetchGenerationFiles` retry helper (4 attempts, 1.5s apart) here too,
+// instead of a single `fetchGenerationFilesOnce` call, to close that gap.
+async function reverifyNoFilesMapInIsolation(rows: SweepRow[], entries: ShowcaseEntry[]): Promise<void> {
+  const entryByChatId = new Map(entries.map((e) => [e.chatId, e]))
+  const candidates = rows.filter((r) => r.disposition === 'no_files_map' && entryByChatId.get(r.chatId)?.hasCode)
+  if (candidates.length === 0) return
+  console.log(`\n[showcase-render-health-sweep] re-verifying ${candidates.length} no_files_map result(s) one at a time (no concurrency)...`)
+  let reclassified = 0
+  for (const row of candidates) {
+    const files = await fetchGenerationFiles(row.chatId)
+    if (!files || Object.keys(files).length === 0) continue
+    const result = checkRenderHealth(files)
+    if (!result.hasFilesMap) continue
+    reclassified++
+    if (result.singleFileFlowUncovered) {
+      row.disposition = 'single_file_flow_uncovered'
+    } else if (result.confirmedRenderBreaking) {
+      row.disposition = 'confirmed_render_breaking'
+      row.detail =
+        `builtMissingImports=${JSON.stringify(result.builtMissingImports)} ` +
+        `builtTruncatedFiles=${JSON.stringify(result.builtTruncatedFiles)} ` +
+        `builtUndeclaredJsx=${JSON.stringify(result.builtUndeclaredJsx)} ` +
+        `builtMissingDefaultExports=${JSON.stringify(result.builtMissingDefaultExports)} ` +
+        `builtMissingReactHookImports=${JSON.stringify(result.builtMissingReactHookImports)} ` +
+        `builtShadcnFromLucide=${JSON.stringify(result.builtShadcnFromLucide)} ` +
+        `builtValidationError=${result.builtValidationError ? JSON.stringify(result.builtValidationError) : 'null'}`
+    } else if (result.selfHealed) {
+      row.disposition = 'self_healed'
+    } else {
+      row.disposition = 'clean'
+    }
+  }
+  console.log(`[showcase-render-health-sweep] isolated re-check reclassified ${reclassified}/${candidates.length} false "no_files_map" result(s)`)
+}
+
 async function main() {
   const entries = await fetchShowcaseEntries()
   console.log(`[showcase-render-health-sweep] checking ${entries.length} showcase entries against ${BASE_URL}`)
 
   const rows = await mapWithConcurrency(entries, CONCURRENCY, sweepOne)
+  await reverifyNoFilesMapInIsolation(rows, entries)
 
   const byDisposition = new Map<Disposition, SweepRow[]>()
   for (const row of rows) {

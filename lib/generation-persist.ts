@@ -59,6 +59,19 @@ export interface PersistInput {
    * eligible behavior) — never changes anything else about the generation.
    */
   skipShowcase?: boolean
+  /**
+   * Real bug found live (builder#2775): the SSE stream announces "Generating
+   * with Claude Sonnet 4.5 (Amazon Bedrock)..." before the actual invoke runs,
+   * so when that call fails (e.g. #2745's Bedrock account-access revocation)
+   * and generation silently falls through to the weaker AINative fallback
+   * model, nothing in the stream or the stored record ever corrected that
+   * announcement — a founder had no way to tell their build was served by a
+   * materially weaker model than what they were told. Threaded through so a
+   * dashboard or sweep reading a past generation's row can tell downgraded
+   * generations apart from ones Claude actually served. Defaults to false/
+   * unset (= really was served by the announced model).
+   */
+  modelDowngraded?: boolean
 }
 
 export interface PersistResult {
@@ -78,6 +91,7 @@ export type SaveFn = (data: {
   files?: Record<string, string>
   designSystemId?: string
   designConformanceStatus?: 'pass' | 'partial' | 'fail'
+  modelDowngraded?: boolean
 }) => Promise<boolean>
 
 /**
@@ -128,6 +142,7 @@ export async function persistGeneration(
     files: input.files && Object.keys(input.files).length > 0 ? input.files : undefined,
     designSystemId: input.designSystemId,
     designConformanceStatus: input.designConformanceStatus,
+    modelDowngraded: input.modelDowngraded,
     // Surface only successful, validated, substantial generations to the showcase.
     // The showcase quality gate (isQualityApp) also requires >= 2000 chars, so
     // flagging short code as isShowcase here is misleading — it would still be

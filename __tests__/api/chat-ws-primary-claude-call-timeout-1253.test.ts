@@ -64,10 +64,13 @@ describe('primary Claude/Bedrock codegen call is bounded by a timeout (#1253)', 
     // claudeErr — confirm the timeout's rejection lands in that same catch
     // rather than needing (or bypassing) special handling.
     const callIdx = routeSource.indexOf('const claudeCall = claude.messages.create(')
-    const afterCall = routeSource.slice(callIdx, callIdx + 2600)
+    const afterCall = routeSource.slice(callIdx, callIdx + 4200)
     const catchIdx = afterCall.search(/catch\s*\(claudeErr[^)]*\)\s*\{/)
     expect(catchIdx).toBeGreaterThan(-1)
-    const catchBody = afterCall.slice(catchIdx, catchIdx + 260)
+    // #2775 widened this catch block with a disclosure comment + SSE event
+    // (claudeFellBackToAinative) before the pre-existing `fullContent = ''`
+    // reset — widen the window accordingly rather than re-shrinking the fix.
+    const catchBody = afterCall.slice(catchIdx, catchIdx + 1400)
     expect(catchBody).toContain("fullContent = ''")
   })
 

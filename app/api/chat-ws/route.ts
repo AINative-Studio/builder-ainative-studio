@@ -25,6 +25,7 @@ import { resolveAppByChatId } from '@/lib/build/app-registry'
 import { chatScopeKey } from '@/lib/build/chat-store'
 import { createTask, listTasks } from '@/lib/build/task-store'
 import { openIssueForNewTask } from '@/lib/build/task-resolver'
+import { taskTitleFor, hasOpenTaskForReason } from '@/lib/build/obedience-backfill'
 import { buildVerifyPrompt, buildVerifyAgentOptions } from '@/lib/agent/verify-loop'
 import { getWorktreeTestFailure, clearWorktreeTestResult } from '@/lib/agent/test-runner'
 import { GenerationCheckpoint, resolveDegradation } from '@/lib/generation-checkpoint'
@@ -836,6 +837,14 @@ export async function POST(request: NextRequest) {
           let lastUpdateTime = Date.now()
           const generationStartTime = Date.now()
           let tokenUsage: any = undefined
+          // #2775: set when the primary Claude/Bedrock call was announced to the
+          // founder ("Generating with Claude Sonnet 4.5...") but then actually
+          // failed and silently fell through to the AINative fallback model —
+          // so the persisted generation record can be told apart from one that
+          // really was served by Claude. Declared in the outer generation scope
+          // so both the catch block below and the later persistGeneration calls
+          // can read/write it.
+          let claudeFellBackToAinative = false
 
           // Send initial metadata
           safeEnqueue(encoder.encode(`data: ${JSON.stringify({
@@ -1623,6 +1632,18 @@ OUTPUT: Generate 150-300 lines of COMPLETE, WORKING, INTERACTIVE code. Visually 
                 safeEnqueue(encoder.encode(`data: ${JSON.stringify({ type: 'refresh' })}\n\n`))
               } catch (claudeErr: any) {
                 console.error('❌ Claude direct call failed:', claudeErr?.message?.slice(0, 100))
+                // #2775: the SSE stream already told the founder this generation
+                // was running on Claude (the `_claudeLabel` step above fires
+                // before this call, since the label can't know in advance that
+                // the invoke is about to fail). Nothing corrected that announcement
+                // on a real failure — a founder watching the build saw "Generating
+                // with Claude Sonnet 4.5 (Amazon Bedrock)..." and then silently got
+                // output from whatever weaker AINative fallback model ran instead,
+                // with no visible indication the downgrade happened. Disclose it
+                // live, and flag the record so a stored/past generation can be
+                // told apart from one that really was served by Claude.
+                claudeFellBackToAinative = true
+                safeEnqueue(encoder.encode(`data: ${JSON.stringify({ type: 'build_step', step: 'Claude is temporarily unavailable — falling back to a different model...' })}\n\n`))
                 // Fall through to AINative path below
                 fullContent = ''
               }
@@ -2469,45 +2490,40 @@ OUTPUT: Generate 150-300 lines of COMPLETE, WORKING, INTERACTIVE code. Visually 
                 .then(async (app) => {
                   if (!app?.slug) return null
                   const scopeKey = chatScopeKey(app.ownerEmail || 'guest:anon', app.slug)
-                  const title = `Fix generation compliance gap: ${obFinal.reasons[0] || 'obedience-gate check failed'}`
-                  // Unlike every other createTask() call site for this exact
-                  // "Fix generation compliance gap: ..." title shape
-                  // (obedience-backfill.ts, metadata-backfill.ts — both guard
-                  // with their own hasOpenTaskForReason()), this one runs on
-                  // EVERY chat turn whose generation fails the same
-                  // obedience-gate check, not once per backfill sweep — a
-                  // founder iterating on their site across several turns with
-                  // the same unresolved gap got one brand new, identical
-                  // backlog row (and a duplicate Gitea issue via
-                  // openIssueForNewTask below) per turn, with no idempotency
-                  // check at all (task-store.ts's own doc comment on
-                  // listTasksForCompany() notes exactly this duplicate-row
-                  // shape live on a real company, "axiom"). Re-check for an
-                  // already-open task with this exact title first, same
-                  // idempotency shape those backfill sweeps already use.
+                  const reasons = obFinal.reasons.length > 0 ? obFinal.reasons : ['obedience-gate check failed']
+                  // #1951-class gap (the exact bug obedience-backfill.ts's
+                  // sweep already diagnosed and fixed for itself, but never
+                  // backported to this live per-turn path): a single chat
+                  // turn can fail the obedience-gate check for several SIMULTANEOUS
+                  // reasons (e.g. finio/#2760 — fakeLeadCaptureGap AND
+                  // visitorTrackingGap at once). Filing only
+                  // `reasons[0]` and treating the whole turn as "tracked"
+                  // the moment that one title exists silently drops every
+                  // OTHER co-occurring reason from ever becoming its own
+                  // backlog item/Gitea issue on this path — they would sit
+                  // live and untracked until a future manual
+                  // backfill-obedience-gate-tasks.ts --apply sweep happens to
+                  // run, exactly #2760's confirmed symptom. File one task
+                  // per distinct reason instead, each with its own
+                  // idempotency check (`hasOpenTaskForReason`, shared with
+                  // the sweep so matching stays identical either way) — one
+                  // reason already being tracked must never stop a sibling
+                  // reason from this same turn being filed.
                   const existing = await listTasks(scopeKey).catch(() => [])
-                  const alreadyOpen = existing.some(
-                    (t) =>
-                      t.title === title &&
-                      // `completed`/`rejected` deliberately stay re-filable
-                      // (a fixed gap can regress). `failed` is different as
-                      // of #2706: once this exact reason's failed attempt
-                      // already opened a real Gitea issue, it must never
-                      // cause another one to be opened on the same company
-                      // repo — see obedience-backfill.ts's
-                      // hasOpenTaskForReason() for the full note.
-                      ((t.stage !== 'completed' && t.stage !== 'rejected' && t.stage !== 'failed') ||
-                        (t.stage === 'failed' && t.giteaIssueNumber != null)),
-                  )
-                  if (alreadyOpen) return null
-                  return createTask(scopeKey, {
-                    title,
-                    detail: obFinal.reasons.join('\n'),
-                    stage: 'todo',
-                    source: 'cody',
-                  }).then((created) => {
+                  const filedThisTurn = new Set<string>()
+                  for (const reason of reasons) {
+                    const title = taskTitleFor(reason)
+                    if (filedThisTurn.has(title) || hasOpenTaskForReason(existing, reason)) continue
+                    filedThisTurn.add(title)
+                    const created = await createTask(scopeKey, {
+                      title,
+                      detail: reason,
+                      stage: 'todo',
+                      source: 'cody',
+                    }).catch(() => null)
                     if (created) void openIssueForNewTask(scopeKey, app.gitOrg, app.slug, created)
-                  })
+                  }
+                  return null
                 })
                 .catch(() => {})
             }
@@ -2560,7 +2576,7 @@ OUTPUT: Generate 150-300 lines of COMPLETE, WORKING, INTERACTIVE code. Visually 
               const { saveGeneration } = await import('@/lib/zerodb-store')
               const { persistGeneration } = await import('@/lib/generation-persist')
               const pr = await persistGeneration(
-                { chatId: responseId, prompt: message, code: finalContent, model: requestedModel || DEFAULT_MODEL, status: 'degraded', valid: false, designSystemId: chosenDesignSystem?.id, skipShowcase },
+                { chatId: responseId, prompt: message, code: finalContent, model: requestedModel || DEFAULT_MODEL, status: 'degraded', valid: false, designSystemId: chosenDesignSystem?.id, skipShowcase, modelDowngraded: claudeFellBackToAinative },
                 saveGeneration,
               )
               console.log(`[PERSIST] degraded path: ${pr.reason}`)
@@ -2669,7 +2685,7 @@ OUTPUT: Generate 150-300 lines of COMPLETE, WORKING, INTERACTIVE code. Visually 
                 // app actually QUALIFIES for Sandpack — single-file apps (whose
                 // map is just the AX scaffold) stay lean, Babel restores them
                 // from generated_code alone.
-                { chatId: responseId, prompt: message, code: finalContent, model: requestedModel || DEFAULT_MODEL, status: 'success', valid: validation.valid, files: shouldUseSandpack(parsedFiles) ? parsedFiles : undefined, designSystemId: chosenDesignSystem?.id, designConformanceStatus: designConformance?.status, skipShowcase },
+                { chatId: responseId, prompt: message, code: finalContent, model: requestedModel || DEFAULT_MODEL, status: 'success', valid: validation.valid, files: shouldUseSandpack(parsedFiles) ? parsedFiles : undefined, designSystemId: chosenDesignSystem?.id, designConformanceStatus: designConformance?.status, skipShowcase, modelDowngraded: claudeFellBackToAinative },
                 saveGeneration,
               )
               console.log(`[PERSIST] success path: ${pr.reason}`)

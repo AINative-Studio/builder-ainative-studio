@@ -161,3 +161,78 @@ describe('loadGeneration rehydrates designConformanceStatus (#751)', () => {
     expect(gen?.designConformanceStatus).toBeUndefined()
   })
 })
+
+/**
+ * Real gap found live (builder#2775, during the live #2745 Bedrock
+ * account-access outage): chat-ws's SSE stream announces "Generating with
+ * Claude Sonnet 4.5 (Amazon Bedrock)..." before the real invoke runs, and on
+ * a real invoke failure nothing ever corrected that announcement or marked
+ * the stored record — a founder had no way to tell their build was actually
+ * served by the weaker AINative fallback model. Mirrors designConformanceStatus's
+ * own persistence pattern above: must survive in the durable row so a
+ * dashboard/sweep reading a past generation can tell real-Claude output apart
+ * from a silently-downgraded one, not just a live SSE event nobody stored.
+ */
+describe('saveGeneration persists modelDowngraded (#2775)', () => {
+  it('writes model_downgraded when the primary Claude call fell back', async () => {
+    const ok = await saveGeneration({ ...baseGen, modelDowngraded: true })
+    expect(ok).toBe(true)
+    const row = lastRowData()
+    expect(row.model_downgraded).toBe(true)
+  })
+
+  it('omits model_downgraded when Claude actually served the generation', async () => {
+    const ok = await saveGeneration({ ...baseGen, modelDowngraded: false })
+    expect(ok).toBe(true)
+    const row = lastRowData()
+    expect(row.model_downgraded).toBeUndefined()
+  })
+
+  it('omits model_downgraded when unset', async () => {
+    const ok = await saveGeneration({ ...baseGen })
+    expect(ok).toBe(true)
+    const row = lastRowData()
+    expect(row.model_downgraded).toBeUndefined()
+  })
+})
+
+describe('loadGeneration rehydrates modelDowngraded (#2775)', () => {
+  it('returns true when the row was flagged downgraded', async () => {
+    fetchMock.mockResolvedValueOnce(
+      okResponse({
+        data: [
+          {
+            row_data: {
+              chat_id: 'chat-meridian',
+              prompt: 'build meridian',
+              generated_code: 'export default function App(){}',
+              code_length: 33,
+              model_downgraded: true,
+            },
+          },
+        ],
+      }),
+    )
+    const gen = await loadGeneration('chat-meridian')
+    expect(gen?.modelDowngraded).toBe(true)
+  })
+
+  it('returns undefined modelDowngraded when none was persisted', async () => {
+    fetchMock.mockResolvedValueOnce(
+      okResponse({
+        data: [
+          {
+            row_data: {
+              chat_id: 'chat-meridian',
+              prompt: 'build meridian',
+              generated_code: 'export default function App(){}',
+              code_length: 33,
+            },
+          },
+        ],
+      }),
+    )
+    const gen = await loadGeneration('chat-meridian')
+    expect(gen?.modelDowngraded).toBeUndefined()
+  })
+})

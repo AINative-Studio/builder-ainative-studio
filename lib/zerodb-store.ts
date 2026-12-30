@@ -109,6 +109,10 @@ export async function saveGeneration(data: {
    *  so a dashboard reading a past generation's row (not just a founder
    *  watching it build live over SSE) can surface it too. */
   designConformanceStatus?: 'pass' | 'partial' | 'fail'
+  /** See lib/generation-persist.ts's PersistInput.modelDowngraded (builder#2775):
+   *  whether the SSE stream announced a Claude/Bedrock generation that actually
+   *  failed and silently fell through to the AINative fallback model. */
+  modelDowngraded?: boolean
 }): Promise<boolean> {
   try {
     const row: Record<string, any> = {
@@ -125,6 +129,7 @@ export async function saveGeneration(data: {
     if (data.ssrHtml) row.ssr_html = data.ssrHtml
     if (data.designSystemId) row.design_system_id = data.designSystemId
     if (data.designConformanceStatus) row.design_conformance_status = data.designConformanceStatus
+    if (data.modelDowngraded) row.model_downgraded = true
     if (data.files && Object.keys(data.files).length > 0) {
       try {
         const filesJson = JSON.stringify(data.files)
@@ -186,6 +191,9 @@ export async function loadGeneration(chatId: string): Promise<{
   designSystemId?: string
   /** Post-generation design conformance result, when one was persisted (builder#751). */
   designConformanceStatus?: 'pass' | 'partial' | 'fail'
+  /** Whether this generation was announced as Claude/Bedrock but actually fell
+   *  back to the AINative model (builder#2775), when that was recorded. */
+  modelDowngraded?: boolean
 } | null> {
   try {
     // Use ZeroDB query endpoint with server-side filtering by chat_id.
@@ -315,6 +323,7 @@ export async function loadGeneration(chatId: string): Promise<{
         files,
         designSystemId: row.design_system_id || undefined,
         designConformanceStatus: row.design_conformance_status || undefined,
+        modelDowngraded: row.model_downgraded === true ? true : undefined,
       }
     }
     return null
