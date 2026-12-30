@@ -901,6 +901,25 @@ export async function listTasksForCompany(companySlug: string): Promise<BuildTas
  * fetch, neither of which this is, so the panel renders "No tasks yet"
  * for what's actually a read failure.
  */
+/** The independent single-page `/rows` scan used as a corroborating signal
+ *  below — a different endpoint/shape than the paged `/query` regex scan,
+ *  so the two don't share a failure mode. Throws on a genuine transport
+ *  failure (fetch itself throwing); returns [] for a well-formed empty or
+ *  failed-but-non-throwing response, same as every other read path here. */
+async function fallbackScanForCompany(slug: string): Promise<BuildTask[]> {
+  const result = await zerodbRequest(
+    'GET',
+    `/v1/projects/${PROJECT_ID}/database/tables/${TABLE_NAME}/rows?limit=1000`,
+    undefined,
+    { retries: 1 },
+  )
+  const rows: any[] = Array.isArray(result) ? result : result?.data || result?.rows || []
+  return rows
+    .filter((r) => scopeKeyBelongsToCompany(String(r?.row_data?.scope_key || ''), slug))
+    .map((r) => coerceTask(r))
+    .filter((t): t is BuildTask => t !== null)
+}
+
 export async function listTasksForCompanyWithStatus(
   companySlug: string,
 ): Promise<{ tasks: BuildTask[]; failed: boolean }> {
@@ -912,6 +931,30 @@ export async function listTasksForCompanyWithStatus(
       .filter((r) => scopeKeyBelongsToCompany(String(r?.row_data?.scope_key || ''), slug))
       .map((r) => coerceTask(r))
       .filter((t): t is BuildTask => t !== null)
+    if (tasks.length === 0) {
+      // Live-confirmed this run (wrench/lumeo/tidemark, each with a real,
+      // populated backlog): fetchTaskRowsPaged's own page-0 retry — 2 extra
+      // immediate re-queries, no delay — does NOT catch every transient-empty
+      // window; querying the SAME company via separate HTTP requests several
+      // seconds apart returned 200 -> 199 -> 0 real rows. Before trusting a
+      // well-formed-but-empty `/query` result (indistinguishable, on its
+      // own, from a real empty backlog), cross-check the independent `/rows`
+      // fallback scan already used below for a *thrown* failure — now also
+      // triggered for a quietly-wrong empty one, since it's a different
+      // endpoint/shape and the two haven't been observed to flap in lockstep.
+      try {
+        const fallbackTasks = await fallbackScanForCompany(slug)
+        if (fallbackTasks.length > 0) {
+          return { tasks: sortTasks(mergeGiteaTasks(fallbackTasks)).slice(0, MAX_LOAD_TASKS), failed: false }
+        }
+      } catch (eFallback) {
+        // The primary read already came back a well-formed [], and only
+        // this corroboration attempt itself failed to even respond — keep
+        // reporting the honest empty state rather than flag a real company
+        // `failed` off a probe that was never the source of truth.
+        console.warn('[task-store] listTasksForCompany empty-result corroboration scan failed:', (eFallback as Error)?.name || eFallback)
+      }
+    }
     // #2312 — no further re-slice to MAX_LOAD_TASKS here: fetchTaskRowsPaged
     // already bounds the real scan to MAX_TASK_SCAN_PAGES pages, and sorting
     // happens AFTER collecting every page, so a company with >200 real rows
@@ -921,17 +964,7 @@ export async function listTasksForCompanyWithStatus(
   } catch (e) {
     console.warn('[task-store] listTasksForCompany /query failed, falling back to a single-page scan:', (e as Error)?.name || e)
     try {
-      const result = await zerodbRequest(
-        'GET',
-        `/v1/projects/${PROJECT_ID}/database/tables/${TABLE_NAME}/rows?limit=1000`,
-        undefined,
-        { retries: 1 },
-      )
-      const rows: any[] = Array.isArray(result) ? result : result?.data || result?.rows || []
-      const tasks = rows
-        .filter((r) => scopeKeyBelongsToCompany(String(r?.row_data?.scope_key || ''), slug))
-        .map((r) => coerceTask(r))
-        .filter((t): t is BuildTask => t !== null)
+      const tasks = await fallbackScanForCompany(slug)
       return { tasks: sortTasks(mergeGiteaTasks(tasks)).slice(0, MAX_LOAD_TASKS), failed: false }
     } catch (e2) {
       console.warn('[task-store] listTasksForCompany fallback scan also failed:', (e2 as Error)?.name || e2)
