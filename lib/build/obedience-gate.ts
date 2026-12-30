@@ -154,9 +154,23 @@ function looksLikeLeadCapture(code: string): boolean {
   // never ran. `handleSubscribe` is just as common a real-world name for a
   // footer/newsletter-style email-capture handler as the names already
   // listed; add it so this exact shape is no longer invisible to the gate.
+  //
+  // Real, live false-NEGATIVE found this run (finio, 2026-12-28, filed as
+  // #2760): its hero waitlist form passes NO `type` prop to the shadcn
+  // `<Input>` wrapper at all (same driftly-class gap above) AND its
+  // placeholder is the bare word "Enter your email" — no `@` and no
+  // domain-shaped suffix, so the email-shaped-placeholder alternative above
+  // didn't match either. `hasEmailInput` was false, `looksLikeLeadCapture`
+  // never matched, and `hasFakeLeadCaptureGap` never ran against a form that
+  // genuinely never persists a single submitted email. A placeholder
+  // containing the standalone word "email" is just as strong a real-world
+  // signal of an email-capture field as an `@`-shaped example address; add
+  // it as a third, independent way to satisfy this half of the check.
   const masked = maskComments(code || '')
   const hasEmailInput =
-    /type=["']email["']/i.test(masked) || /placeholder=["'][^"']*@[^"']*\.[^"']+["']/i.test(masked)
+    /type=["']email["']/i.test(masked) ||
+    /placeholder=["'][^"']*@[^"']*\.[^"']+["']/i.test(masked) ||
+    /placeholder=["'][^"']*\bemail\b[^"']*["']/i.test(masked)
   const hasSubmitHandler =
     /(handleSubmit|handleEarlyAccess|handleWaitlist|handleSignup|handleSubscribe|onSubmit)\s*[:=]/.test(masked)
   return hasEmailInput && hasSubmitHandler
