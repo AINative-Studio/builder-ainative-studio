@@ -138,13 +138,41 @@ export const TRACKED_COMPANIES: TrackedCompany[] = [
   },
 ]
 
-async function fetchGenerationFiles(chatId: string): Promise<Record<string, string> | undefined> {
+async function fetchGenerationFilesOnce(chatId: string): Promise<Record<string, string> | undefined> {
   const res = await fetch(`${BASE_URL}/api/generation/${chatId}/files`, {
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   const data = await res.json()
   return data.files
+}
+
+// #2668: this endpoint's backing store has transient read failures that a
+// single unretried pass misreports as a real regression for companies that
+// are actually fine — confirmed live this run (2026-12-28): 17/18 tracked
+// companies came back `HTTP 404` on one pass and 0/18 did on an immediate
+// re-run with no code or data change in between. The sibling sweep scripts
+// (`showcase-render-health-sweep.ts` #2750, `sample-fresh-showcase-companies.ts`
+// #2755) already carry this same retry for this identical symptom; this
+// script never got it, so every tracked company has been one unlucky fetch
+// away from a false "ERROR" verdict. Retrying costs latency, not correctness:
+// a genuinely-gone chatId 404s consistently across retries too.
+const FETCH_RETRY_ATTEMPTS = 3
+const FETCH_RETRY_DELAY_MS = 1500
+
+async function fetchGenerationFiles(chatId: string): Promise<Record<string, string> | undefined> {
+  let lastError: unknown
+  for (let attempt = 0; attempt <= FETCH_RETRY_ATTEMPTS; attempt++) {
+    try {
+      return await fetchGenerationFilesOnce(chatId)
+    } catch (err) {
+      lastError = err
+      if (attempt < FETCH_RETRY_ATTEMPTS) {
+        await new Promise((resolve) => setTimeout(resolve, FETCH_RETRY_DELAY_MS))
+      }
+    }
+  }
+  throw lastError
 }
 
 async function main() {
