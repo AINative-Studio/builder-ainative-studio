@@ -836,6 +836,14 @@ export async function POST(request: NextRequest) {
           let lastUpdateTime = Date.now()
           const generationStartTime = Date.now()
           let tokenUsage: any = undefined
+          // #2775: set when the primary Claude/Bedrock call was announced to the
+          // founder ("Generating with Claude Sonnet 4.5...") but then actually
+          // failed and silently fell through to the AINative fallback model —
+          // so the persisted generation record can be told apart from one that
+          // really was served by Claude. Declared in the outer generation scope
+          // so both the catch block below and the later persistGeneration calls
+          // can read/write it.
+          let claudeFellBackToAinative = false
 
           // Send initial metadata
           safeEnqueue(encoder.encode(`data: ${JSON.stringify({
@@ -1623,6 +1631,18 @@ OUTPUT: Generate 150-300 lines of COMPLETE, WORKING, INTERACTIVE code. Visually 
                 safeEnqueue(encoder.encode(`data: ${JSON.stringify({ type: 'refresh' })}\n\n`))
               } catch (claudeErr: any) {
                 console.error('❌ Claude direct call failed:', claudeErr?.message?.slice(0, 100))
+                // #2775: the SSE stream already told the founder this generation
+                // was running on Claude (the `_claudeLabel` step above fires
+                // before this call, since the label can't know in advance that
+                // the invoke is about to fail). Nothing corrected that announcement
+                // on a real failure — a founder watching the build saw "Generating
+                // with Claude Sonnet 4.5 (Amazon Bedrock)..." and then silently got
+                // output from whatever weaker AINative fallback model ran instead,
+                // with no visible indication the downgrade happened. Disclose it
+                // live, and flag the record so a stored/past generation can be
+                // told apart from one that really was served by Claude.
+                claudeFellBackToAinative = true
+                safeEnqueue(encoder.encode(`data: ${JSON.stringify({ type: 'build_step', step: 'Claude is temporarily unavailable — falling back to a different model...' })}\n\n`))
                 // Fall through to AINative path below
                 fullContent = ''
               }
@@ -2560,7 +2580,7 @@ OUTPUT: Generate 150-300 lines of COMPLETE, WORKING, INTERACTIVE code. Visually 
               const { saveGeneration } = await import('@/lib/zerodb-store')
               const { persistGeneration } = await import('@/lib/generation-persist')
               const pr = await persistGeneration(
-                { chatId: responseId, prompt: message, code: finalContent, model: requestedModel || DEFAULT_MODEL, status: 'degraded', valid: false, designSystemId: chosenDesignSystem?.id, skipShowcase },
+                { chatId: responseId, prompt: message, code: finalContent, model: requestedModel || DEFAULT_MODEL, status: 'degraded', valid: false, designSystemId: chosenDesignSystem?.id, skipShowcase, modelDowngraded: claudeFellBackToAinative },
                 saveGeneration,
               )
               console.log(`[PERSIST] degraded path: ${pr.reason}`)
@@ -2669,7 +2689,7 @@ OUTPUT: Generate 150-300 lines of COMPLETE, WORKING, INTERACTIVE code. Visually 
                 // app actually QUALIFIES for Sandpack — single-file apps (whose
                 // map is just the AX scaffold) stay lean, Babel restores them
                 // from generated_code alone.
-                { chatId: responseId, prompt: message, code: finalContent, model: requestedModel || DEFAULT_MODEL, status: 'success', valid: validation.valid, files: shouldUseSandpack(parsedFiles) ? parsedFiles : undefined, designSystemId: chosenDesignSystem?.id, designConformanceStatus: designConformance?.status, skipShowcase },
+                { chatId: responseId, prompt: message, code: finalContent, model: requestedModel || DEFAULT_MODEL, status: 'success', valid: validation.valid, files: shouldUseSandpack(parsedFiles) ? parsedFiles : undefined, designSystemId: chosenDesignSystem?.id, designConformanceStatus: designConformance?.status, skipShowcase, modelDowngraded: claudeFellBackToAinative },
                 saveGeneration,
               )
               console.log(`[PERSIST] success path: ${pr.reason}`)
