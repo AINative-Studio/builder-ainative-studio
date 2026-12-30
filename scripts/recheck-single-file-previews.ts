@@ -205,16 +205,27 @@ export const TRACKED_COMPANIES: TrackedSingleFileCompany[] = [
   { label: 'managing-live-and-on-demand-video-wCmYGN', chatId: 'wCmYGNHACE-FblCI9V9NO', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
   { label: 'ridgeline-zA6_RC', chatId: 'zA6_RCH-Bd4JmlpwxJ5xM', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
   { label: 'luminary-xW3lIi', chatId: 'xW3lIi44cTNLYsOdeOUzj', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
+  // Added from a separate hourly-loop run's `sample-fresh-showcase-companies.ts
+  // --count 15` sweep (2026-12-27) — 2 of the 4 confirmed-broken companies
+  // that run found were not already tracked anywhere (exact-string checked
+  // against every issue's body and comments, not just GitHub's fuzzy
+  // search, per #2330's note on false positives). The other 2
+  // (`issue761-verify`, `analytics-dashboard`) are already tracked above.
+  { label: 'fndry', chatId: 'Ne1oNTs-AUYrqrgEi3bHI', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
+  { label: 'vela', chatId: 'y8Nx8L4fBQF-HVHb7XLBX', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
   {
     label: 'make-an-app-that-helps-people-study-for-8mMmg0',
     chatId: '8mMmg0NfoJy9kQsPTiJsG',
     issueRef: '#2767',
     fetchQuery: '_r=25',
     note:
-      'validation-failed (not retries-exhausted): real syntax error at line 558 — ' +
-      'an incomplete ternary with no else branch (`style={cond ? { ... }}`). ' +
-      'Found via an untracked-diff sweep against main plus the open tracking ' +
-      'PRs #2766 and #2757. New confirmation 2026-12-28.',
+      'Originally confirmed validation-failed (2026-12-28): real syntax error ' +
+      'at line 558 — an incomplete ternary with no else branch ' +
+      '(`style={cond ? { ... }}`). Re-checked 2026-12-30 and now reads ' +
+      'retries-exhausted instead — still brokenServerSide either way, just a ' +
+      'different terminal page; the underlying generation row likely changed ' +
+      'between checks. Found via an untracked-diff sweep against main plus ' +
+      'the open tracking PRs #2766 and #2757.',
   },
 ]
 

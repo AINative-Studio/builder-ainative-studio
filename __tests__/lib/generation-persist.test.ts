@@ -79,6 +79,28 @@ describe('persistGeneration (#89)', () => {
     expect(save.mock.calls[0][0].designConformanceStatus).toBeUndefined()
   })
 
+  /**
+   * Real bug found live (builder#2775): the SSE stream announces a Claude/
+   * Bedrock generation before the invoke actually runs, and on a real
+   * failure (e.g. #2745's Bedrock account-access revocation) silently falls
+   * through to the AINative fallback model with nothing correcting that
+   * announcement or marking the stored record. modelDowngraded must survive
+   * past the live SSE stream the same way designSystemId/designConformanceStatus
+   * already do, so a dashboard/sweep reading a past generation's row can tell
+   * a downgraded generation apart from one Claude actually served.
+   */
+  it('forwards modelDowngraded through to the save function when the primary Claude call fell back', async () => {
+    const save = vi.fn().mockResolvedValue(true)
+    await persistGeneration({ ...base, modelDowngraded: true }, save)
+    expect(save.mock.calls[0][0]).toMatchObject({ modelDowngraded: true })
+  })
+
+  it('forwards undefined modelDowngraded when Claude actually served the generation', async () => {
+    const save = vi.fn().mockResolvedValue(true)
+    await persistGeneration(base, save)
+    expect(save.mock.calls[0][0].modelDowngraded).toBeUndefined()
+  })
+
   it('times out (bounded) if save hangs', async () => {
     const save = vi.fn(() => new Promise<boolean>(() => {})) // never resolves
     const r = await persistGeneration(base, save, { timeoutMs: 20 })
