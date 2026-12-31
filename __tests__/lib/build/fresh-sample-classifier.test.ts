@@ -3,6 +3,7 @@ import {
   classifyFreshSampleCompany,
   isConfirmedBroken,
   shouldEscalateInconclusiveRetry,
+  shouldReverifyConfirmedBrokenSingleFile,
   RETRY_ESCALATION_STALE_THRESHOLD_MS,
 } from '@/lib/build/fresh-sample-classifier'
 
@@ -65,6 +66,29 @@ describe('classifyFreshSampleCompany', () => {
     )
     expect(['clean', 'self_healed']).toContain(result.verdict)
     expect(result.isSingleFileFlow).toBe(false)
+  })
+})
+
+/**
+ * #2778 — a `confirmed_broken_single_file` verdict can itself be a false
+ * positive when the generation-files endpoint's outage outlasts
+ * `fetchGenerationFiles`'s own in-fetch retry budget (#2668/#2331's fix).
+ * Live repro: `voya` (`PFsgSVlo-cHZkb8Xm22z7`) and a lumenware company
+ * (`I_OCP4xBZI-gHBRtWT4Iy`) both "CONFIRMED BROKEN (single-file)" on one
+ * run, both a real multi-file bundle on a plain unretried follow-up fetch
+ * minutes later.
+ */
+describe('shouldReverifyConfirmedBrokenSingleFile', () => {
+  it('reverifies a confirmed_broken_single_file verdict', () => {
+    expect(shouldReverifyConfirmedBrokenSingleFile('confirmed_broken_single_file')).toBe(true)
+  })
+
+  it('does not reverify any other verdict', () => {
+    expect(shouldReverifyConfirmedBrokenSingleFile('clean')).toBe(false)
+    expect(shouldReverifyConfirmedBrokenSingleFile('self_healed')).toBe(false)
+    expect(shouldReverifyConfirmedBrokenSingleFile('confirmed_broken')).toBe(false)
+    expect(shouldReverifyConfirmedBrokenSingleFile('likely_healthy_single_file')).toBe(false)
+    expect(shouldReverifyConfirmedBrokenSingleFile('inconclusive')).toBe(false)
   })
 })
 

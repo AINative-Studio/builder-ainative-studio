@@ -76,3 +76,28 @@ loads, is the actual fix.
 A run that finds something genuinely new and actionable still files a real
 issue for it, with a normal (non-`process(build): hourly run`-prefixed) title,
 same as any other bug.
+
+## Do not post an hourly "still broken" comment on an already-diagnosed, human-blocked issue
+
+The same log-spam failure mode from the section above recurred on a single
+long-lived *issue*'s comment thread instead of as separate issues: #2745
+(the Bedrock "Access to Anthropic models is not allowed for this account"
+account-wide 400) collected ~100+ near-duplicate "Re-checked ~1 hour later:
+still live, unchanged (Nth confirmation)" comments over 7+ days, because each
+hourly run re-verified the live symptom (correctly, per the "real verification"
+rule) and then, by default, posted that reconfirmation as a new comment every
+single time — even though the root cause was fully diagnosed in the original
+report on day one, the fix needs a human with Railway/AWS Bedrock console
+access (reverting or re-granting `BEDROCK_MODEL_ID`), and nothing in the repo
+can confirm or change that from here.
+
+Going forward: once an issue's root cause is fully diagnosed and the only
+remaining step is a human taking an action this session cannot take (an infra/
+secret change, a merge, an account-level grant), re-verify the live symptom
+each run as normal, but only add a new comment when the status actually
+*changes* (it starts passing, the error signature changes, or new quantified
+downstream damage worth recording appears) or roughly once every 24 hours as a
+single rolled-up heartbeat, not every hour. Still surface a still-open,
+human-blocked issue like this prominently in the run's own summary/push
+notification every time it remains unresolved — silence is for when a check
+comes back clean, not for a known blocker still waiting on a human.

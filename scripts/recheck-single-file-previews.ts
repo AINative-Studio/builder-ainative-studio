@@ -198,21 +198,30 @@ export const TRACKED_COMPANIES: TrackedSingleFileCompany[] = [
   // 7 were not. Cross-checked by exact chatId against every issue body in
   // the repo (open+closed) before adding — none existed. Re-verified live
   // against `?_r=25` immediately before this commit.
-  { label: 'a-field-service-management-platform-fwl55o', chatId: 'fwl55oWgsEfLox4rITOch', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
-  { label: 'test-idea-for-real-durability-verification-hj61_s', chatId: 'hj61_s6QHS-vR6OB7GBX9', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
-  { label: 'a-b2b-sales-crm-for-roofing-contractors-run-FlMsOG', chatId: 'FlMsOG6W-9ZTK9_gfa3cq', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
-  { label: 'flo-dNDsSH', chatId: 'dNDsSH1N9kbX2ZxnE-qOP', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
-  { label: 'managing-live-and-on-demand-video-wCmYGN', chatId: 'wCmYGNHACE-FblCI9V9NO', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
-  { label: 'ridgeline-zA6_RC', chatId: 'zA6_RCH-Bd4JmlpwxJ5xM', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
-  { label: 'luminary-xW3lIi', chatId: 'xW3lIi44cTNLYsOdeOUzj', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
+  { label: 'a-field-service-management-platform-fwl55o', chatId: 'fwl55oWgsEfLox4rITOch', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27. Still broken as of 2026-12-31 recheck.' },
+  // The 5 below were confirmed broken 2026-12-27 (#2743) but a 2026-12-31
+  // overnight-loop recheck found all 5 now serving a real bundle with zero
+  // reliable-failure markers (`>This build needs another pass<`,
+  // `id="regen"`, `>Preview Unavailable</h2>`, `Chat ID: <code` — none
+  // present, confirmed via exact grep, not the loose/unreliable
+  // ErrorBoundary-prose match this module's own doc comment warns against).
+  // Kept tracked here as a regression tripwire, same as `driftly` above —
+  // not because they're still suspected broken.
+  { label: 'test-idea-for-real-durability-verification-hj61_s', chatId: 'hj61_s6QHS-vR6OB7GBX9', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; recovered — healthy as of 2026-12-31 recheck (0/4 reliable-failure markers, 85KB real bundle).' },
+  { label: 'a-b2b-sales-crm-for-roofing-contractors-run-FlMsOG', chatId: 'FlMsOG6W-9ZTK9_gfa3cq', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; recovered — healthy as of 2026-12-31 recheck (0/4 reliable-failure markers, 103KB real bundle).' },
+  { label: 'flo-dNDsSH', chatId: 'dNDsSH1N9kbX2ZxnE-qOP', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; recovered — healthy as of 2026-12-31 recheck (0/4 reliable-failure markers, 94KB real bundle).' },
+  { label: 'managing-live-and-on-demand-video-wCmYGN', chatId: 'wCmYGNHACE-FblCI9V9NO', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; recovered — healthy as of 2026-12-31 recheck (0/4 reliable-failure markers, 110KB real bundle).' },
+  { label: 'ridgeline-zA6_RC', chatId: 'zA6_RCH-Bd4JmlpwxJ5xM', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; recovered — healthy as of 2026-12-31 recheck (0/4 reliable-failure markers, 94KB real bundle).' },
+  { label: 'luminary-xW3lIi', chatId: 'xW3lIi44cTNLYsOdeOUzj', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27. Still broken as of 2026-12-31 recheck (validation-failed).' },
   // Added from a separate hourly-loop run's `sample-fresh-showcase-companies.ts
   // --count 15` sweep (2026-12-27) — 2 of the 4 confirmed-broken companies
   // that run found were not already tracked anywhere (exact-string checked
   // against every issue's body and comments, not just GitHub's fuzzy
   // search, per #2330's note on false positives). The other 2
   // (`issue761-verify`, `analytics-dashboard`) are already tracked above.
-  { label: 'fndry', chatId: 'Ne1oNTs-AUYrqrgEi3bHI', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
-  { label: 'vela', chatId: 'y8Nx8L4fBQF-HVHb7XLBX', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27.' },
+  // Both recovered — see the 2026-12-31 recheck note above the 5 just above.
+  { label: 'fndry', chatId: 'Ne1oNTs-AUYrqrgEi3bHI', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; recovered — healthy as of 2026-12-31 recheck (0/4 reliable-failure markers, 94KB real bundle).' },
+  { label: 'vela', chatId: 'y8Nx8L4fBQF-HVHb7XLBX', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; recovered — healthy as of 2026-12-31 recheck (0/4 reliable-failure markers, 92KB real bundle).' },
   // Added from the overnight render-integrity loop's 2026-12-28 full-diff
   // sweep (#2765) — diffed every `hasCode:true` chatId on the live showcase
   // against this list (not a random sample like the 2026-12-27 batch above),
