@@ -90,6 +90,30 @@ export function isConfirmedBroken(verdict: FreshSampleVerdict): boolean {
 }
 
 /**
+ * True exactly when a `confirmed_broken_single_file` verdict is worth one
+ * more, fully isolated re-fetch of `/api/generation/{chatId}/files` before
+ * being reported. `fetchGenerationFiles`'s own in-fetch retry (4 attempts,
+ * 1.5s apart — see `sample-fresh-showcase-companies.ts`) already exists for
+ * exactly this transient-404 class (#2668/#2331), but a live run can still
+ * outlast that ~4.5s budget: a 2026-12-31 run's sequential (non-concurrent)
+ * sweep called `voya` (`PFsgSVlo-cHZkb8Xm22z7`) and a lumenware company
+ * (`I_OCP4xBZI-gHBRtWT4Iy`) "CONFIRMED BROKEN (single-file)" after 4 failed
+ * attempts each, yet a plain follow-up `GET
+ * /api/generation/{chatId}/files` for both, run minutes later with no
+ * retry at all, returned a real multi-file `files` map immediately — i.e.
+ * the outage for these two chatIds outlasted the existing retry window,
+ * same shape as #2773's "a single isolated attempt still isn't always
+ * enough" finding for `showcase-render-health-sweep.ts`, just hitting a
+ * sequential script instead of a concurrent one. A genuinely
+ * single-file-path company still 404s again here too, so this can only
+ * turn a false "confirmed broken" into an accurate verdict, never hide a
+ * real one.
+ */
+export function shouldReverifyConfirmedBrokenSingleFile(verdict: FreshSampleVerdict): boolean {
+  return verdict === 'confirmed_broken_single_file'
+}
+
+/**
  * How long, in ms, a showcase entry's `createdAt` must predate "now" before
  * an `inconclusive` single-file verdict on it is worth re-checking past the
  * preview route's retry cutoff. Comfortably above the ~60s

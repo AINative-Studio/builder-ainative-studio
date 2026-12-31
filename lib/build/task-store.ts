@@ -747,7 +747,16 @@ const MAX_TASK_SCAN_PAGES = 10
 // so a real page-0 retry gets its spacing for free from the actual network
 // round trip rather than from an added sleep that would only cost latency
 // a real visitor/webhook caller would feel.
-const EMPTY_FIRST_PAGE_RETRY_ATTEMPTS = 2
+//
+// Bumped 2 -> 3 (#2758/#2759/#2762 follow-up): live-reconfirmed this run
+// that the underlying per-call transient-empty rate on this `/query`
+// endpoint is high enough that even the page-0 retry budget PLUS the
+// fallback-scan corroboration below still landed on a false empty for
+// finio/fieldwright/lumenware across repeated requests seconds apart (e.g.
+// finio flapped 0 -> 0 -> 0 -> 12 -> 0 -> 0 across 6 back-to-back calls).
+// One more retry attempt materially lowers the chance every attempt in the
+// chain independently lands on the same transient-empty window.
+const EMPTY_FIRST_PAGE_RETRY_ATTEMPTS = 3
 const EMPTY_FIRST_PAGE_RETRY_DELAY_MS = 0
 
 async function queryTaskPage(filters: Record<string, unknown>, skip: number, isFirstPage: boolean): Promise<any[]> {
@@ -920,6 +929,32 @@ async function fallbackScanForCompany(slug: string): Promise<BuildTask[]> {
     .filter((t): t is BuildTask => t !== null)
 }
 
+/**
+ * Live-reconfirmed this run (finio/fieldwright/lumenware, each with a real,
+ * populated backlog): a single `fallbackScanForCompany` call used to be
+ * trusted as the final corroborating word once the primary `/query` path
+ * came back empty — but that single call is subject to the exact same
+ * transient-empty-body failure mode as the primary path (it hits the same
+ * backing store, just a different endpoint/shape), and was observed to land
+ * on an empty result itself often enough that the *combined* primary+
+ * fallback chain still reported a false empty backlog on repeated real
+ * requests seconds apart (not a one-off: 4/6 consecutive finio requests via
+ * the live GET /api/build/tasks route came back 0 tasks despite the company
+ * having a real, non-empty backlog). Retrying the fallback scan the same way
+ * `fetchTaskRowsPaged` already retries page 0 — immediate, no artificial
+ * delay — lowers the chance every independent read in the chain lands on
+ * the same transient-empty window at once.
+ */
+const EMPTY_FALLBACK_SCAN_RETRY_ATTEMPTS = 2
+
+async function fallbackScanForCompanyWithRetry(slug: string): Promise<BuildTask[]> {
+  let tasks: BuildTask[] = []
+  for (let attempt = 0; attempt < 1 + EMPTY_FALLBACK_SCAN_RETRY_ATTEMPTS && tasks.length === 0; attempt++) {
+    tasks = await fallbackScanForCompany(slug)
+  }
+  return tasks
+}
+
 export async function listTasksForCompanyWithStatus(
   companySlug: string,
 ): Promise<{ tasks: BuildTask[]; failed: boolean }> {
@@ -942,8 +977,13 @@ export async function listTasksForCompanyWithStatus(
       // fallback scan already used below for a *thrown* failure — now also
       // triggered for a quietly-wrong empty one, since it's a different
       // endpoint/shape and the two haven't been observed to flap in lockstep.
+      // Retried itself (fallbackScanForCompanyWithRetry, see above) since a
+      // single corroboration attempt is subject to the same transient-empty
+      // failure mode and was live-reconfirmed to land on empty often enough
+      // to still produce a false empty backlog even with this corroboration
+      // step in place.
       try {
-        const fallbackTasks = await fallbackScanForCompany(slug)
+        const fallbackTasks = await fallbackScanForCompanyWithRetry(slug)
         if (fallbackTasks.length > 0) {
           return { tasks: sortTasks(mergeGiteaTasks(fallbackTasks)).slice(0, MAX_LOAD_TASKS), failed: false }
         }

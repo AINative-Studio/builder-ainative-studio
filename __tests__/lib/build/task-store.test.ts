@@ -1243,9 +1243,9 @@ describe('listTasksForCompanyWithStatus — retries a transiently-empty first pa
     const fn = mockFetch(() => ({ ok: true, json: () => ({ data: [] }) }))
     const result = await listTasksForCompanyWithStatus('acme')
     expect(result).toEqual({ tasks: [], failed: false })
-    // page 0's original attempt + EMPTY_FIRST_PAGE_RETRY_ATTEMPTS (2) retries,
-    // then the fallback /rows corroboration scan added below.
-    expect(fn).toHaveBeenCalledTimes(4)
+    // page 0's original attempt + EMPTY_FIRST_PAGE_RETRY_ATTEMPTS (3) retries,
+    // then the fallback /rows corroboration scan (1 + EMPTY_FALLBACK_SCAN_RETRY_ATTEMPTS (2) retries) added below.
+    expect(fn).toHaveBeenCalledTimes(7)
   })
 })
 
@@ -1286,8 +1286,31 @@ describe('listTasksForCompanyWithStatus — corroborates a well-formed-but-empty
     const fn = mockFetch(() => ({ ok: true, json: () => ({ data: [] }) }))
     const result = await listTasksForCompanyWithStatus('acme')
     expect(result).toEqual({ tasks: [], failed: false })
-    // page 0 + 2 retries on /query, then the fallback /rows corroboration scan.
-    expect(fn).toHaveBeenCalledTimes(4)
+    // page 0 + 3 retries on /query, then the fallback /rows corroboration
+    // scan (1 + 2 retries — #2758/#2759/#2762 follow-up: a single
+    // corroboration attempt was itself still flaky live).
+    expect(fn).toHaveBeenCalledTimes(7)
+  })
+
+  it('recovers the real tasks when the fallback /rows scan is ALSO transiently empty on its first attempt but a retry returns the real rows (live-reconfirmed this run: a single corroboration attempt was not enough)', async () => {
+    let fallbackCalls = 0
+    const fn = vi.fn(async (url: string) => {
+      if (String(url).includes('/rows?limit=')) {
+        fallbackCalls++
+        if (fallbackCalls === 1) return { ok: true, status: 200, json: async () => ({ data: [] }) }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ data: [{ row_data: { id: 'a', title: 'real task', scope_key: 'founder@x.com::acme' } }] }),
+        }
+      }
+      // Every /query attempt (page 0 + its retries) comes back well-formed but empty.
+      return { ok: true, status: 200, json: async () => ({ data: [] }) }
+    })
+    vi.stubGlobal('fetch', fn)
+    const result = await listTasksForCompanyWithStatus('acme')
+    expect(result.failed).toBe(false)
+    expect(result.tasks.map((t) => t.id)).toEqual(['a'])
   })
 
   it('does not flag `failed: true` just because the corroboration scan itself could not respond — the /query result already came back well-formed', async () => {
