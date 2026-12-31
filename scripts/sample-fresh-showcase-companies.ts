@@ -28,7 +28,11 @@
 
 export {}
 
-import { classifyFreshSampleCompany, shouldEscalateInconclusiveRetry } from '../lib/build/fresh-sample-classifier'
+import {
+  classifyFreshSampleCompany,
+  shouldEscalateInconclusiveRetry,
+  shouldReverifyConfirmedBrokenSingleFile,
+} from '../lib/build/fresh-sample-classifier'
 
 // Matches app/api/preview/[id]/route.ts's MAX_RETRIES=20 cutoff, safely past it.
 const RETRY_EXHAUSTED_QUERY_PARAM = 25
@@ -107,6 +111,14 @@ async function fetchGenerationFilesOnce(
 const NO_FILES_RETRY_ATTEMPTS = 3
 const NO_FILES_RETRY_DELAY_MS = 1500
 
+// #2778 — the longer pause before the final isolated re-verification of a
+// `confirmed_broken_single_file` verdict (see shouldReverifyConfirmedBrokenSingleFile
+// call site below). Deliberately longer than NO_FILES_RETRY_DELAY_MS: this
+// fires only after the in-fetch retry budget above has already been
+// exhausted, so it's specifically trying to outlast an outage that budget
+// didn't.
+const REVERIFY_DELAY_MS = 3000
+
 async function fetchGenerationFiles(
   chatId: string,
 ): Promise<{ present: boolean; files: Record<string, string> | undefined }> {
@@ -177,6 +189,20 @@ async function main() {
         if (escalatedResult.verdict !== 'inconclusive') {
           result = escalatedResult
           escalated = true
+        }
+      }
+
+      // #2778 — a "confirmed broken" single-file verdict can still be a
+      // false positive from a files-endpoint outage that outlasted
+      // `fetchGenerationFiles`'s own retry budget. One more isolated
+      // re-fetch, after a longer pause, catches that without risking a
+      // false negative on a genuinely single-file-path company (it just
+      // 404s again).
+      if (shouldReverifyConfirmedBrokenSingleFile(result.verdict)) {
+        await new Promise((resolve) => setTimeout(resolve, REVERIFY_DELAY_MS))
+        const reverified = await fetchGenerationFiles(entry.chatId)
+        if (reverified.present) {
+          result = classifyFreshSampleCompany(true, reverified.files, undefined)
         }
       }
 
