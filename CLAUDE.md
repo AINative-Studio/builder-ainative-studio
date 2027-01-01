@@ -112,12 +112,21 @@ it's been about a day") instead of reading the real timestamp. Before posting
 any heartbeat/reconfirmation comment on an issue like this, run:
 
 ```sh
-gh api repos/OWNER/REPO/issues/NNNN/comments -X GET -f per_page=1 \
-  --jq 'sort_by(.created_at) | last | .created_at'
+gh api --paginate -X GET "repos/OWNER/REPO/issues/NNNN/comments?per_page=100" \
+  --jq '.[].created_at' | sort | tail -1
 ```
 
-(paginate if needed — comment count can exceed 100) and diff that real
-timestamp against the current time. If it's under ~20 hours, do **not** post,
-full stop, regardless of how long it "feels" like since the issue was filed
-or since some other milestone. Only the actual last-*comment* timestamp
-counts.
+**Do not** use `-f per_page=1 --jq 'sort_by(.created_at) | last | .created_at'`
+with no `--paginate` — that only fetches page 1 (the GitHub comments API
+returns oldest-first with no `sort` param), so `per_page=1` returns the
+single *oldest* comment on the whole issue, not the latest one; sorting a
+one-element array is a no-op. On #2745 this returned the issue's very first
+comment from 8 days earlier even when the real latest comment was under an
+hour old — i.e. it always looks like "way more than 24h," so it never blocks
+a post and reproduces the exact spam this rule exists to stop. Always
+`--paginate` across every comment and take the true max `created_at`.
+
+Diff that real timestamp against the current time. If it's under ~20 hours,
+do **not** post, full stop, regardless of how long it "feels" like since the
+issue was filed or since some other milestone. Only the actual last-*comment*
+timestamp counts.
