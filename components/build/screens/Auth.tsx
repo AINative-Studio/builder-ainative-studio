@@ -7,7 +7,7 @@ import { signIn } from 'next-auth/react'
 import { useBuild } from '@/contexts/build-context'
 import type { Screen } from '@/lib/build/state'
 import { trackEvent } from '@/components/analytics/google-analytics'
-import { trackMeta } from '@/components/analytics/meta-pixel'
+import { META_PIXEL_CONFIGURED, trackMeta } from '@/components/analytics/meta-pixel'
 import { migrateGuestWork } from '@/lib/build/guest-migration'
 import { getRefCode } from '@/lib/build/attribution'
 import { decideLimitAction } from '@/lib/build/value-moment'
@@ -588,6 +588,8 @@ export function Auth({ mode }: { mode: Extract<Screen, 'login' | 'signup' | 'for
         // deterministic event id it used, so Meta dedups the Pixel/CAPI pair
         // instead of double-counting the conversion.
         trackMeta('CompleteRegistration', { content_name: state.track }, d.metaEventId)
+        // The other ad platforms, plus Meta when trackMeta() above is off.
+        window.adConvert?.('signup', { eventId: d.metaEventId, skipMeta: META_PIXEL_CONFIGURED })
         // #1466 — seed the workspace from the reattached anon draft (if any)
         // BEFORE any pendingBuild/afterAuth routing below, so a founder who
         // lost their in-browser state (e.g. a failed-login restart) still

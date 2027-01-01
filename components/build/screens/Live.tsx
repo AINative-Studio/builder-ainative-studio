@@ -11,7 +11,7 @@ import { useState, useEffect, useRef } from 'react'
 import { StreamingMessage } from '@ainative/ai-kit'
 import { useBuild } from '@/contexts/build-context'
 import { trackEvent } from '@/components/analytics/google-analytics'
-import { trackMeta } from '@/components/analytics/meta-pixel'
+import { META_PIXEL_CONFIGURED, trackMeta } from '@/components/analytics/meta-pixel'
 import { useLiveProof } from '@/lib/build/useLiveProof'
 import { useAutoRun } from '@/lib/build/useAutoRun'
 import { activityState, ribbonLine, ACTIVITY_EMPTY_LINE } from '@/lib/build/auto-run-activity'
@@ -332,6 +332,7 @@ export function Live() {
     // Meta Pixel Lead (mirrors GA4). event_id matches the server CAPI Lead so Meta
     // dedups the browser/server pair. No-op if the pixel isn't configured.
     trackMeta('Lead', { value: 5, currency: 'USD', content_name: companyId }, `lead-${companyId || 'anon'}`)
+    window.adConvert?.('lead', { eventId: `lead-${companyId || 'anon'}`, skipMeta: META_PIXEL_CONFIGURED })
     try {
       await fetch('/api/build/lead', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -373,6 +374,11 @@ export function Live() {
             { value: PLAN_META_VALUE[String(d.plan)] ?? 49, currency: 'USD', content_name: String(d.plan) },
             `purchase-${companyId || 'anon'}-${sess}`,
           )
+          window.adConvert?.('purchase', {
+            eventId: `purchase-${companyId || 'anon'}-${sess}`,
+            value: PLAN_META_VALUE[String(d.plan)] ?? 49,
+            skipMeta: META_PIXEL_CONFIGURED,
+          })
         } else {
           setPlanStatus(d?.error === 'not verified' ? 'Payment is still processing — refresh in a moment.' : (d?.error || 'Could not confirm your plan yet.'))
         }

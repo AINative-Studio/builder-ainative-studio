@@ -19,6 +19,12 @@ import Script from 'next/script'
 
 const PIXEL_ID = process.env.NEXT_PUBLIC_META_PIXEL_ID || ''
 
+/**
+ * True when this build has its own Meta pixel, so trackMeta() reports to Meta and
+ * window.adConvert() (public/ad-pixels.js) must leave Meta out.
+ */
+export const META_PIXEL_CONFIGURED = Boolean(PIXEL_ID)
+
 export default function MetaPixel() {
   if (!PIXEL_ID) return null // no pixel configured → render nothing (silent no-op)
   return (
@@ -91,5 +97,10 @@ declare global {
       options?: { eventID?: string }
     ) => void
     _fbq: unknown
+    /** Set by public/ad-pixels.js; missing wherever ad pixels are off. */
+    adConvert?: (
+      kind: 'lead' | 'signup' | 'purchase',
+      opts?: { eventId?: string; value?: number; skipMeta?: boolean }
+    ) => void
   }
 }
