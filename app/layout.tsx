@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import localFont from 'next/font/local'
+import Script from 'next/script'
 import './globals.css'
 import './modernist.css'
 import { StreamingProvider } from '@/contexts/streaming-context'
@@ -210,6 +211,8 @@ export default function RootLayout({
         </SessionProvider>
         <GoogleAnalytics />
         <MetaPixel />
+        {/* Roku, OpenAI, Reddit and Meta ad pixels (production host only) */}
+        <Script src="/ad-pixels.js" strategy="afterInteractive" />
       </body>
     </html>
   )
