@@ -1004,7 +1004,19 @@ export async function listTasksForCompanyWithStatus(
   } catch (e) {
     console.warn('[task-store] listTasksForCompany /query failed, falling back to a single-page scan:', (e as Error)?.name || e)
     try {
-      const tasks = await fallbackScanForCompany(slug)
+      // #2787 — this used to call fallbackScanForCompany() (a SINGLE attempt)
+      // here, while the non-throwing empty-result branch above already calls
+      // the RETRIED fallbackScanForCompanyWithRetry() (1 + 2 retries). That
+      // asymmetry meant a company hitting this throw path (fetchTaskRowsPaged
+      // exhausting ITS OWN retries on a transient 401/429/500) only got one
+      // fallback /rows scan, with no corroboration — exactly the fast
+      // (sub-second), wrong-empty response #2787 reproduced live (34 real
+      // tasks on `a-b2b-sales-crm-for-roofing-contractors-run-49AttP`, 4/6
+      // calls returning 0 tasks in well under a second, too fast to have run
+      // the full retry chain the non-throw path gets). Using the retried
+      // version here closes that gap without adding a new, separate retry
+      // budget.
+      const tasks = await fallbackScanForCompanyWithRetry(slug)
       return { tasks: sortTasks(mergeGiteaTasks(tasks)).slice(0, MAX_LOAD_TASKS), failed: false }
     } catch (e2) {
       console.warn('[task-store] listTasksForCompany fallback scan also failed:', (e2 as Error)?.name || e2)
