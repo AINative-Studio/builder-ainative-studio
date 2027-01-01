@@ -1202,6 +1202,34 @@ describe('listTasksForCompanyWithStatus — honest failure signal (fixes a found
     expect(result.tasks.map((t) => t.id)).toEqual(['a'])
   })
 
+  // #2787 — live re-probe this run (the same company from #2787's own
+  // report, 6 requests seconds apart) found "0 tasks" responses split into
+  // two timing clusters: ~3.3-4s (the full retry+fallback chain genuinely
+  // exhausting into empty) and ~0.3-0.4s (too fast for that 7-call chain —
+  // consistent with the /query call THROWING and landing in this catch-all
+  // branch, which only ever gave the fallback scan a single, un-retried
+  // attempt, unlike the sibling well-formed-but-empty branch above). This
+  // would have failed before that asymmetry was fixed: the first fallback
+  // attempt alone comes back empty, and the old single-attempt catch-all
+  // never got to the 3rd attempt that finds the real row.
+  it('retries the fallback scan on the thrown-/query path too, recovering real tasks after a transiently-empty first attempt', async () => {
+    let fallbackCalls = 0
+    const fn = vi.fn(async (url: string) => {
+      if (!String(url).includes('/rows?limit=')) throw new Error('query endpoint down')
+      fallbackCalls++
+      if (fallbackCalls < 3) return { ok: true, status: 200, json: async () => ({ data: [] }) }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ data: [{ row_data: { id: 'a', title: 'real task', scope_key: 'founder@x.com::acme' } }] }),
+      }
+    })
+    vi.stubGlobal('fetch', fn)
+    const result = await listTasksForCompanyWithStatus('acme')
+    expect(result.failed).toBe(false)
+    expect(result.tasks.map((t) => t.id)).toEqual(['a'])
+  })
+
   it('listTasksForCompany itself still just returns the tasks array, dropping the status (back-compat for every other caller)', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('boom') }))
     expect(await listTasksForCompany('acme')).toEqual([])
@@ -1368,9 +1396,14 @@ describe('listTasksForCompany (#1086), continued', () => {
     const fn = mockFetch(() => ({ ok: false, status: 500 }))
     expect(await listTasksForCompany('acme')).toEqual([])
     // #2240 follow-up: a persistent non-ok status must now fall through to
-    // the fallback scan too (2 query attempts + 2 fallback attempts),
-    // instead of silently reporting "zero tasks" after the query alone.
-    expect(fn).toHaveBeenCalledTimes(4)
+    // the fallback scan too (2 query attempts, each zerodbRequest-internal-
+    // retried once on the 500). #2787 follow-up: the fallback scan itself is
+    // now also retried (fallbackScanForCompanyWithRetry, 1 + 2 attempts,
+    // each likewise internally retried once on the 500) instead of a single
+    // un-retried attempt, matching the sibling well-formed-but-empty
+    // branch's resilience — 2 query + (3 fallback attempts * 2 calls each)
+    // = 8 total.
+    expect(fn).toHaveBeenCalledTimes(8)
   })
 
   it('falls back to the single-page scan when the /query call returns a non-ok status without throwing (#2240)', async () => {

@@ -1002,9 +1002,24 @@ export async function listTasksForCompanyWithStatus(
     // back down to one page's worth.
     return { tasks: sortTasks(mergeGiteaTasks(tasks)), failed: false }
   } catch (e) {
+    // #2787 — this branch (the primary /query call THROWING, e.g. a
+    // non-retryable status or a thrown network error on page 0) used to fall
+    // back to a single, un-retried fallbackScanForCompany() call, while the
+    // sibling "well-formed-but-empty" branch above gets a 3-attempt retried
+    // scan (fallbackScanForCompanyWithRetry, #2758/#2759/#2762 follow-up).
+    // That asymmetry is a real gap: a live re-probe this run of the exact
+    // #2787 repro company (6 requests, seconds apart) showed the "0 tasks"
+    // responses split into two distinct timing clusters — ~3.3-4s (the full
+    // 7-call retry+fallback chain genuinely exhausting into empty, same
+    // shape the existing fix already covers) and ~0.3-0.4s (far too fast for
+    // that chain to have run at all — consistent with THIS branch firing
+    // instead: the /query call throwing quickly, then only one un-retried
+    // fallback attempt). Using the same retried scan here closes that gap
+    // without touching any retry *count* (the thing the last 3 fix attempts
+    // already tuned without resolving this).
     console.warn('[task-store] listTasksForCompany /query failed, falling back to a single-page scan:', (e as Error)?.name || e)
     try {
-      const tasks = await fallbackScanForCompany(slug)
+      const tasks = await fallbackScanForCompanyWithRetry(slug)
       return { tasks: sortTasks(mergeGiteaTasks(tasks)).slice(0, MAX_LOAD_TASKS), failed: false }
     } catch (e2) {
       console.warn('[task-store] listTasksForCompany fallback scan also failed:', (e2 as Error)?.name || e2)
