@@ -101,3 +101,23 @@ single rolled-up heartbeat, not every hour. Still surface a still-open,
 human-blocked issue like this prominently in the run's own summary/push
 notification every time it remains unresolved — silence is for when a check
 comes back clean, not for a known blocker still waiting on a human.
+
+**The "roughly every 24 hours" rule above kept getting violated anyway**
+(confirmed 2027-01-01: #2745 collected 8 more heartbeat comments between
+2026-12-31T18:57Z and 2027-01-01T09:02Z alone — under 15 hours apart, several
+under 2 hours apart — each one individually *claiming* "24h heartbeat" or "N
+days since last check-in" in its own text). The failure mode isn't the rule,
+it's that each run was estimating elapsed time from memory/vibes ("feels like
+it's been about a day") instead of reading the real timestamp. Before posting
+any heartbeat/reconfirmation comment on an issue like this, run:
+
+```sh
+gh api repos/OWNER/REPO/issues/NNNN/comments -X GET -f per_page=1 \
+  --jq 'sort_by(.created_at) | last | .created_at'
+```
+
+(paginate if needed — comment count can exceed 100) and diff that real
+timestamp against the current time. If it's under ~20 hours, do **not** post,
+full stop, regardless of how long it "feels" like since the issue was filed
+or since some other milestone. Only the actual last-*comment* timestamp
+counts.
