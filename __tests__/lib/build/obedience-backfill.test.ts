@@ -761,3 +761,70 @@ describe('runShowcaseObedienceBackfillSweep — unregistered showcase generation
     expect(loadGeneration).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('runShowcaseObedienceBackfillSweep — #2760-class registered-but-unenrolled gap', () => {
+  it('without enrolledSlugs, still defers to the registry entry (old, more conservative default)', async () => {
+    const { runShowcaseObedienceBackfillSweep, createTask, loadGeneration } = await loadShowcase({
+      rows: [{ chat_id: 'chat-ridge', generated_code: SHOWCASE_PADDING + FAKE_LEAD_CAPTURE_CODE, title: 'Ridgeline', is_showcase: true }],
+      registryEntries: { 'ridgeline-chat-r': { entry: { slug: 'ridgeline-chat-r', chatId: 'chat-ridge' }, verified: true } },
+    })
+
+    const r = await runShowcaseObedienceBackfillSweep({ dryRun: false })
+
+    expect(r.checked).toBe(0)
+    expect(loadGeneration).not.toHaveBeenCalled()
+    expect(createTask).not.toHaveBeenCalled()
+  })
+
+  it('with enrolledSlugs, still defers for a registered company that IS enrolled', async () => {
+    const { runShowcaseObedienceBackfillSweep, createTask } = await loadShowcase({
+      rows: [{ chat_id: 'chat-ridge', generated_code: SHOWCASE_PADDING + FAKE_LEAD_CAPTURE_CODE, title: 'Ridgeline', is_showcase: true }],
+      registryEntries: { 'ridgeline-chat-r': { entry: { slug: 'ridgeline-chat-r', chatId: 'chat-ridge' }, verified: true } },
+    })
+
+    const r = await runShowcaseObedienceBackfillSweep({
+      dryRun: false,
+      enrolledSlugs: new Set(['ridgeline-chat-r']),
+    })
+
+    expect(r.checked).toBe(0)
+    expect(createTask).not.toHaveBeenCalled()
+  })
+
+  it('with enrolledSlugs, picks up a registered company that is NOT enrolled — the #2760 gap', async () => {
+    const { runShowcaseObedienceBackfillSweep, createTask, openIssueForNewTask } = await loadShowcase({
+      rows: [{ chat_id: 'chat-ridge', generated_code: SHOWCASE_PADDING + FAKE_LEAD_CAPTURE_CODE, prompt: 'a roofing CRM landing page', title: 'Ridgeline', is_showcase: true }],
+      registryEntries: {
+        'ridgeline-chat-r': {
+          entry: { slug: 'ridgeline-chat-r', chatId: 'chat-ridge', ownerEmail: 'founder@example.com', gitOrg: 'ridgeline-org' },
+          verified: true,
+        },
+      },
+      generations: { 'chat-ridge': { generatedCode: FAKE_LEAD_CAPTURE_CODE } },
+    })
+
+    const r = await runShowcaseObedienceBackfillSweep({
+      dryRun: false,
+      // A DIFFERENT enrolled company — ridgeline itself is registered but
+      // never enrolled, so it must not be in the registry sweep's reach.
+      enrolledSlugs: new Set(['some-other-company']),
+    })
+
+    expect(r.checked).toBe(1)
+    expect(r.gapsFound).toBe(1)
+    expect(r.tasksFiled).toBeGreaterThan(0)
+    expect(r.results[0]).toMatchObject({ slug: 'ridgeline-chat-r', disposition: 'filed_task' })
+    // Routed to the real founder/org, not the guest:anon fallback — #2760's
+    // whole point was that this company already has a real owner/repo.
+    expect(createTask).toHaveBeenCalledWith(
+      'founder@example.com::ridgeline-chat-r',
+      expect.objectContaining({ title: expect.stringContaining('Fix generation compliance gap:') }),
+    )
+    expect(openIssueForNewTask).toHaveBeenCalledWith(
+      'founder@example.com::ridgeline-chat-r',
+      'ridgeline-org',
+      'ridgeline-chat-r',
+      expect.anything(),
+    )
+  })
+})

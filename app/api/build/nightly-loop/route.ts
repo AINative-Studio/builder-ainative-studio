@@ -422,12 +422,27 @@ export async function GET(request: NextRequest) {
     // "once a day" cadence the other recurring backfills already have.
     // Same best-effort posture: a failure here must never fail the rest of
     // the nightly loop.
+    //
+    // #2760-class fix: this used to defer to the registry sweep above for
+    // EVERY registered company (`if (entry) continue`), but that sweep is
+    // itself scoped to `listEnrolled()` — "Hire the swarm" enrollment, a
+    // separate action from registration. A company that is registered,
+    // verified and publicly live on /build/{slug} but never enrolled in the
+    // nightly loop was therefore invisible to BOTH sweeps forever (confirmed
+    // live on ridgeline/groundwork/lumeo/shiphive and others — registered
+    // months ago, zero backlog tasks ever). Passing the full enrolled set
+    // lets the showcase sweep defer ONLY for companies the registry sweep
+    // will actually reach, and pick up every other registered company
+    // itself, routed to its real owner/gitOrg (see obedience-backfill.ts).
     let showcaseObedienceBackfill: { checked: number; gapsFound: number; tasksFiled: number; failed: number } = {
       checked: 0, gapsFound: 0, tasksFiled: 0, failed: 0,
     }
     if (!sharded || Number(rawShard) === 0) {
       try {
-        const sweep = await runShowcaseObedienceBackfillSweep({ dryRun: false })
+        const sweep = await runShowcaseObedienceBackfillSweep({
+          dryRun: false,
+          enrolledSlugs: new Set(enrolled.map((e) => e.companyId)),
+        })
         showcaseObedienceBackfill = {
           checked: sweep.checked, gapsFound: sweep.gapsFound, tasksFiled: sweep.tasksFiled, failed: sweep.failed,
         }
