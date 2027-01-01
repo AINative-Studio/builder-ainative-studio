@@ -210,11 +210,15 @@ export const TRACKED_COMPANIES: TrackedSingleFileCompany[] = [
   // in this script's own check logic — the underlying preview/build
   // artifact itself is intermittently serving the terminal failure page.
   // Kept tracked here as a known-unstable group; do not mark these "fixed".
-  { label: 'test-idea-for-real-durability-verification-hj61_s', chatId: 'hj61_s6QHS-vR6OB7GBX9', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; read healthy at the 2026-12-31 ~09:5x UTC recheck; re-confirmed BROKEN again at ~20:5x UTC the same day; still BROKEN at ~22:4x/22:5x UTC the same day (2 more back-to-back runs agreed) — flapping between healthy/broken for this chatId+_r=25, not a one-off flake in this script. Treat as unstable, not fixed.' },
-  { label: 'a-b2b-sales-crm-for-roofing-contractors-run-FlMsOG', chatId: 'FlMsOG6W-9ZTK9_gfa3cq', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; read healthy at the 2026-12-31 ~09:5x UTC recheck; re-confirmed BROKEN again at ~20:5x UTC the same day; still BROKEN at ~22:4x/22:5x UTC the same day (2 more back-to-back runs agreed) — flapping, not fixed.' },
-  { label: 'flo-dNDsSH', chatId: 'dNDsSH1N9kbX2ZxnE-qOP', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; read healthy at the 2026-12-31 ~09:5x UTC recheck; re-confirmed BROKEN again at ~20:5x UTC the same day; flapped back to HEALTHY again at ~22:4x/22:5x UTC the same day (2 more back-to-back runs agreed, 94KB real bundle) — a 3rd state flip within one day. Treat as unstable, not fixed either way.' },
-  { label: 'managing-live-and-on-demand-video-wCmYGN', chatId: 'wCmYGNHACE-FblCI9V9NO', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; read healthy at the 2026-12-31 ~09:5x UTC recheck; re-confirmed BROKEN again at ~20:5x UTC the same day; flapped back to HEALTHY again at ~22:4x/22:5x UTC the same day (2 more back-to-back runs agreed, 110KB real bundle) — a 3rd state flip within one day. Treat as unstable, not fixed either way.' },
-  { label: 'ridgeline-zA6_RC', chatId: 'zA6_RCH-Bd4JmlpwxJ5xM', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; read healthy at the 2026-12-31 ~09:5x UTC recheck; re-confirmed BROKEN again at ~20:5x UTC the same day; flapped back to HEALTHY again at ~22:4x/22:5x UTC the same day (2 more back-to-back runs agreed, 94KB real bundle) — a 3rd state flip within one day. Treat as unstable, not fixed either way.' },
+  //
+  // 2027-01-01 ~01:5x UTC recheck: all 5 BROKEN again (single serial
+  // fetch, `_r=25`, exact-string terminal-page match per this module's own
+  // convention) — a 4th state reading, still within the same flap pattern.
+  { label: 'test-idea-for-real-durability-verification-hj61_s', chatId: 'hj61_s6QHS-vR6OB7GBX9', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; read healthy at the 2026-12-31 ~09:5x UTC recheck; re-confirmed BROKEN again at ~20:5x UTC the same day; still BROKEN at ~22:4x/22:5x UTC the same day (2 more back-to-back runs agreed); BROKEN again at 2027-01-01 ~01:5x UTC — flapping between healthy/broken for this chatId+_r=25, not a one-off flake in this script. Treat as unstable, not fixed.' },
+  { label: 'a-b2b-sales-crm-for-roofing-contractors-run-FlMsOG', chatId: 'FlMsOG6W-9ZTK9_gfa3cq', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; read healthy at the 2026-12-31 ~09:5x UTC recheck; re-confirmed BROKEN again at ~20:5x UTC the same day; still BROKEN at ~22:4x/22:5x UTC the same day (2 more back-to-back runs agreed); BROKEN again at 2027-01-01 ~01:5x UTC — flapping, not fixed.' },
+  { label: 'flo-dNDsSH', chatId: 'dNDsSH1N9kbX2ZxnE-qOP', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; read healthy at the 2026-12-31 ~09:5x UTC recheck; re-confirmed BROKEN again at ~20:5x UTC the same day; flapped back to HEALTHY again at ~22:4x/22:5x UTC the same day (2 more back-to-back runs agreed, 94KB real bundle); flapped back to BROKEN again at 2027-01-01 ~01:5x UTC — a 4th state flip. Treat as unstable, not fixed either way.' },
+  { label: 'managing-live-and-on-demand-video-wCmYGN', chatId: 'wCmYGNHACE-FblCI9V9NO', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; read healthy at the 2026-12-31 ~09:5x UTC recheck; re-confirmed BROKEN again at ~20:5x UTC the same day; flapped back to HEALTHY again at ~22:4x/22:5x UTC the same day (2 more back-to-back runs agreed, 110KB real bundle); flapped back to BROKEN again at 2027-01-01 ~01:5x UTC — a 4th state flip. Treat as unstable, not fixed either way.' },
+  { label: 'ridgeline-zA6_RC', chatId: 'zA6_RCH-Bd4JmlpwxJ5xM', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; read healthy at the 2026-12-31 ~09:5x UTC recheck; re-confirmed BROKEN again at ~20:5x UTC the same day; flapped back to HEALTHY again at ~22:4x/22:5x UTC the same day (2 more back-to-back runs agreed, 94KB real bundle); flapped back to BROKEN again at 2027-01-01 ~01:5x UTC — a 4th state flip. Treat as unstable, not fixed either way.' },
   { label: 'luminary-xW3lIi', chatId: 'xW3lIi44cTNLYsOdeOUzj', issueRef: '#2743', fetchQuery: '_r=25', note: 'New confirmation 2026-12-27. Still broken as of 2026-12-31 recheck (validation-failed).' },
   // Added from a separate hourly-loop run's `sample-fresh-showcase-companies.ts
   // --count 15` sweep (2026-12-27) — 2 of the 4 confirmed-broken companies
@@ -223,9 +227,15 @@ export const TRACKED_COMPANIES: TrackedSingleFileCompany[] = [
   // search, per #2330's note on false positives). The other 2
   // (`issue761-verify`, `analytics-dashboard`) are already tracked above.
   // Both recovered 2026-12-31 ~09:5x UTC and, unlike the 5 above, stayed
-  // healthy on the ~20:5x UTC recheck too (2 back-to-back runs both healthy).
-  { label: 'fndry', chatId: 'Ne1oNTs-AUYrqrgEi3bHI', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; recovered — healthy as of 2026-12-31 ~09:5x UTC and ~20:5x UTC rechecks (0/4 reliable-failure markers, 94KB real bundle).' },
-  { label: 'vela', chatId: 'y8Nx8L4fBQF-HVHb7XLBX', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; recovered — healthy as of 2026-12-31 ~09:5x UTC and ~20:5x UTC rechecks (0/4 reliable-failure markers, 92KB real bundle).' },
+  // healthy on the ~20:5x UTC recheck too (2 back-to-back runs both healthy)
+  // — but a 2027-01-01 ~01:5x UTC recheck (one-shot `_r=25` fetch, then
+  // independently re-verified with 2 more serial requests 2s apart against
+  // the raw `/api/preview/{chatId}` HTML to rule out a single-request
+  // fluke, per this module's own false-positive caution) found BOTH now
+  // serving the exact "Preview Unavailable" terminal page too — the same
+  // flap that already hit the 5 above has now reached this pair as well.
+  { label: 'fndry', chatId: 'Ne1oNTs-AUYrqrgEi3bHI', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; recovered — healthy as of 2026-12-31 ~09:5x UTC and ~20:5x UTC rechecks (0/4 reliable-failure markers, 94KB real bundle); flapped to BROKEN at 2027-01-01 ~01:5x UTC (confirmed via 2 independent serial re-checks). No longer the exception — now flapping like the 5 above.' },
+  { label: 'vela', chatId: 'y8Nx8L4fBQF-HVHb7XLBX', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; recovered — healthy as of 2026-12-31 ~09:5x UTC and ~20:5x UTC rechecks (0/4 reliable-failure markers, 92KB real bundle); flapped to BROKEN at 2027-01-01 ~01:5x UTC (confirmed via 2 independent serial re-checks). No longer the exception — now flapping like the 5 above.' },
 ]
 
 async function fetchPreviewHtml(chatId: string, fetchQuery?: string): Promise<string> {
