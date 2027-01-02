@@ -157,7 +157,13 @@ async function fetchGenerationFilesOnce(chatId: string): Promise<Record<string, 
 // script never got it, so every tracked company has been one unlucky fetch
 // away from a false "ERROR" verdict. Retrying costs latency, not correctness:
 // a genuinely-gone chatId 404s consistently across retries too.
-const FETCH_RETRY_ATTEMPTS = 3
+// #2801: even the #2769/#2770 retry budget (3 attempts) was occasionally
+// insufficient -- 3/18 tracked companies still hit the full retry budget
+// and came back `ERROR HTTP 404` while a manual curl moments later, and a
+// full script re-run minutes later, both returned clean. Bumped to 5
+// (worst case +3s latency) -- retrying is never treated as evidence on its
+// own, a genuinely-gone chatId still 404s consistently across retries.
+const FETCH_RETRY_ATTEMPTS = 5
 const FETCH_RETRY_DELAY_MS = 1500
 
 async function fetchGenerationFiles(chatId: string): Promise<Record<string, string> | undefined> {
