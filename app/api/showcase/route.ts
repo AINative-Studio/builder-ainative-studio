@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server'
 import { SEED_SHOWCASE, type ShowcaseEntry, generateSlug, generateDescription, combineAndDedupeShowcase, extractShowcaseTitle, looksLikeUnsubstitutedPlaceholder } from '@/lib/showcase-data'
 import { getDynamicShowcase, addToShowcase } from '@/lib/showcase-store'
 import { listAllGenerations } from '@/lib/zerodb-store'
+import { looksLikeInternalTestFixture } from '@/lib/build/internal-test-fixture-guard'
 // isQualityApp lives in lib/ — Next.js 15 route modules may only export HTTP
 // handlers + config, so a helper export here fails the production build.
 import { isQualityApp } from '@/lib/showcase-quality'
@@ -64,6 +65,13 @@ export async function GET(request: NextRequest) {
       // silently hiding a real founder's app would be a worse failure than the
       // cosmetic one being fixed here.
       .filter((r: any) => !looksLikeUnsubstitutedPlaceholder(r.title || extractShowcaseTitle(r.prompt || '')))
+      // builder#2812 — skipShowcase is supposed to keep this repo's own
+      // verification/test-tool generations off the public gallery, but
+      // nothing in the committed test scripts sets it, so several internal
+      // fixtures (cody-final-verify-760*, verify803prod-*, persist-verify-*,
+      // issue761-verify-*) are live and permanently broken. Closed here at
+      // the read side since the real creating call site is unknown.
+      .filter((r: any) => !looksLikeInternalTestFixture(r.title, r.prompt))
       .map((r: any) => {
         const title = r.title || extractShowcaseTitle(r.prompt || '')
         return {
