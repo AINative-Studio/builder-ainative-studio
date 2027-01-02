@@ -101,3 +101,39 @@ single rolled-up heartbeat, not every hour. Still surface a still-open,
 human-blocked issue like this prominently in the run's own summary/push
 notification every time it remains unresolved — silence is for when a check
 comes back clean, not for a known blocker still waiting on a human.
+
+### The 24-hour heartbeat check must use the real comment timestamp, not a feel
+
+This rule kept getting violated anyway, on #2745 itself: runs posted 8
+heartbeat comments between 2026-12-31T18:57Z and 2027-01-01T09:02Z, several
+under 2 hours apart, each one individually *claiming* in its own text to be a
+"24h heartbeat" or "N days since last check-in" (see #2789). The rule's
+wording was never the problem — each run was estimating elapsed time from
+something other than the actual GitHub comment timestamp (the issue's filing
+date, a rough "feels like a day" guess, sustained-reproduction duration,
+etc.), so the 24h check was never actually being enforced against real data.
+
+Before posting *any* comment on #2745 (or any other issue under this rule),
+run this first and use its answer, not a guess:
+
+```sh
+gh api "repos/OWNER/REPO/issues/NNNN/comments?per_page=100" --paginate \
+  --jq '.[].created_at' | tail -1
+```
+
+`-f per_page=1` with no `page` looks like it asks for the single most recent
+comment, but GitHub's issue-comments endpoint has no sort/direction
+parameter and returns comments oldest-first — so `per_page=1` on its own
+fetches only page 1's one comment, i.e. the very *first* comment ever
+posted, not the latest. That version was caught on #2745 itself: it
+returned the issue's original 2026-12-24T08:49:36Z comment as "the real
+last-comment timestamp" even though the issue had 124 comments and the
+actual latest one was from 2027-01-02T13:57:08Z — always >20h "old" by
+construction, so the check could never have blocked a single post. Fetching
+every page and taking the true last entry (or computing the last page from
+the issue's `comments` count) is the only way to get the real value.
+
+Hard rule: if that real last-comment timestamp is under ~20 hours old, do not
+post, regardless of how long it "feels" like since the issue was filed, since
+the underlying symptom started, or since some other milestone — only the
+actual last-*comment* timestamp counts toward the 24h window.
