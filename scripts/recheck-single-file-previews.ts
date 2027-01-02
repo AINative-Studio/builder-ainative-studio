@@ -222,6 +222,20 @@ export const TRACKED_COMPANIES: TrackedSingleFileCompany[] = [
   // Both recovered — see the 2026-12-31 recheck note above the 5 just above.
   { label: 'fndry', chatId: 'Ne1oNTs-AUYrqrgEi3bHI', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; recovered — healthy as of 2026-12-31 recheck (0/4 reliable-failure markers, 94KB real bundle).' },
   { label: 'vela', chatId: 'y8Nx8L4fBQF-HVHb7XLBX', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; recovered — healthy as of 2026-12-31 recheck (0/4 reliable-failure markers, 92KB real bundle).' },
+  {
+    label: 'make-an-app-that-helps-people-study-for-8mMmg0',
+    chatId: '8mMmg0NfoJy9kQsPTiJsG',
+    issueRef: '#2767',
+    fetchQuery: '_r=25',
+    note:
+      'Originally confirmed validation-failed (2026-12-28): real syntax error ' +
+      'at line 558 — an incomplete ternary with no else branch ' +
+      '(`style={cond ? { ... }}`). Re-checked 2026-12-30 and now reads ' +
+      'retries-exhausted instead — still brokenServerSide either way, just a ' +
+      'different terminal page; the underlying generation row likely changed ' +
+      'between checks. Found via an untracked-diff sweep against main plus ' +
+      'the open tracking PRs #2766 and #2757.',
+  },
 ]
 
 async function fetchPreviewHtml(chatId: string, fetchQuery?: string): Promise<string> {
