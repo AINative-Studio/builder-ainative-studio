@@ -157,7 +157,16 @@ async function fetchGenerationFilesOnce(chatId: string): Promise<Record<string, 
 // script never got it, so every tracked company has been one unlucky fetch
 // away from a false "ERROR" verdict. Retrying costs latency, not correctness:
 // a genuinely-gone chatId 404s consistently across retries too.
-const FETCH_RETRY_ATTEMPTS = 3
+//
+// Bumped 3 -> 5 (#2801): even with the #2668 retry budget in place, a
+// later run still hit `HTTP 404` on 3/18 tracked companies past all 4
+// attempts (initial + 3 retries, ~4.5s total) — a re-run minutes later
+// came back 0/18 errored with no code or data change, the same
+// transient-empty-window shape #2780/#2781 already documented and fixed
+// for the sibling `/api/build/tasks` path. Two more attempts (+6s
+// worst-case latency) materially lowers the chance every attempt in the
+// chain lands on the same transient window.
+const FETCH_RETRY_ATTEMPTS = 5
 const FETCH_RETRY_DELAY_MS = 1500
 
 async function fetchGenerationFiles(chatId: string): Promise<Record<string, string> | undefined> {
