@@ -101,3 +101,32 @@ single rolled-up heartbeat, not every hour. Still surface a still-open,
 human-blocked issue like this prominently in the run's own summary/push
 notification every time it remains unresolved — silence is for when a check
 comes back clean, not for a known blocker still waiting on a human.
+
+**The "roughly every 24 hours" rule above kept getting violated anyway**
+(confirmed 2027-01-01: #2745 collected 8 more heartbeat comments between
+2026-12-31T18:57Z and 2027-01-01T09:02Z alone — under 15 hours apart, several
+under 2 hours apart — each one individually *claiming* "24h heartbeat" or "N
+days since last check-in" in its own text). The failure mode isn't the rule,
+it's that each run was estimating elapsed time from memory/vibes ("feels like
+it's been about a day") instead of reading the real timestamp. Before posting
+any heartbeat/reconfirmation comment on an issue like this, run:
+
+```sh
+gh api --paginate -X GET "repos/OWNER/REPO/issues/NNNN/comments?per_page=100" \
+  --jq '.[].created_at' | sort | tail -1
+```
+
+**Do not** use `-f per_page=1 --jq 'sort_by(.created_at) | last | .created_at'`
+with no `--paginate` — that only fetches page 1 (the GitHub comments API
+returns oldest-first with no `sort` param), so `per_page=1` returns the
+single *oldest* comment on the whole issue, not the latest one; sorting a
+one-element array is a no-op. On #2745 this returned the issue's very first
+comment from 8 days earlier even when the real latest comment was under an
+hour old — i.e. it always looks like "way more than 24h," so it never blocks
+a post and reproduces the exact spam this rule exists to stop. Always
+`--paginate` across every comment and take the true max `created_at`.
+
+Diff that real timestamp against the current time. If it's under ~20 hours,
+do **not** post, full stop, regardless of how long it "feels" like since the
+issue was filed or since some other milestone. Only the actual last-*comment*
+timestamp counts.
