@@ -100,7 +100,7 @@ export async function GET(request: NextRequest) {
   // not a non-ok response or a thrown fetch).
   const [{ tasks: persisted, failed: tasksLoadFailed }, enrolled, lastRun, app] = await Promise.all([
     listTasksForCompanyWithStatus(slug).catch(() => ({ tasks: [], failed: true })),
-    isEnrolled(companyId).catch(() => false),
+    isEnrolled(companyId, { shared: true }).catch(() => false),
     getLastRun(companyId).catch(() => null),
     resolveApp(slug).catch(() => null),
   ])

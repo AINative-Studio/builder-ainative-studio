@@ -60,6 +60,7 @@ export async function enrollCompany(e: Omit<LoopEnrollment, 'enrolledAt' | 'enab
       body: JSON.stringify({ row_data: { ...e, enabled: true, enrolledAt: new Date().toISOString() } }),
       signal: AbortSignal.timeout(20000),
     })
+    if (res.ok) sharedRows = null
     return res.ok
   } catch {
     return false
@@ -90,6 +91,7 @@ export async function setLoopEnabled(
       }),
       signal: AbortSignal.timeout(20000),
     })
+    if (res.ok) sharedRows = null
     return res.ok
   } catch {
     return false
@@ -167,6 +169,7 @@ export async function syncEnrollmentOwnerKey(companyId: string, ownerKey: string
       }),
       signal: AbortSignal.timeout(20000),
     })
+    if (res.ok) sharedRows = null
     return res.ok
   } catch {
     return false
@@ -239,6 +242,7 @@ export async function syncEnrollmentTrack(companyId: string, track: 'app' | 'com
       }),
       signal: AbortSignal.timeout(20000),
     })
+    if (res.ok) sharedRows = null
     return res.ok
   } catch {
     return false
@@ -257,6 +261,7 @@ export async function recordRun(companyId: string, taskId: string | null, status
       }),
       signal: AbortSignal.timeout(15000),
     })
+    sharedRows = null
   } catch {
     /* non-fatal */
   }
@@ -306,15 +311,22 @@ export async function listEnrolled(): Promise<LoopEnrollment[]> {
 const MAX_ENROLLMENT_PAGES = 20
 const ENROLLMENT_PAGE_SIZE = 500
 
-async function fetchAllRows(): Promise<Array<{ row_data?: Record<string, unknown> }>> {
-  const all: Array<{ row_data?: Record<string, unknown> }> = []
+type Row = { row_data?: Record<string, unknown> }
+
+async function fetchAllRows(): Promise<Row[]> {
+  return (await readAllRows()).rows
+}
+
+/** `ok` is false when a page was refused, so the rows may be incomplete. */
+async function readAllRows(): Promise<{ rows: Row[]; ok: boolean }> {
+  const all: Row[] = []
   for (let page = 0; page < MAX_ENROLLMENT_PAGES; page++) {
     const skip = page * ENROLLMENT_PAGE_SIZE
     const res = await fetch(`${rowsUrl()}?limit=${ENROLLMENT_PAGE_SIZE}&skip=${skip}`, {
       headers: headers(),
       signal: AbortSignal.timeout(25000),
     })
-    if (!res.ok) break
+    if (!res.ok) return { rows: all, ok: false }
     const raw = await res.text()
     const data = JSON.parse(raw)
     const rows = Array.isArray(data) ? data : data.data || data.rows || []
@@ -322,7 +334,35 @@ async function fetchAllRows(): Promise<Array<{ row_data?: Record<string, unknown
     const hasMore = Array.isArray(data) ? rows.length === ENROLLMENT_PAGE_SIZE : Boolean(data?.has_more)
     if (!hasMore || rows.length < ENROLLMENT_PAGE_SIZE) break
   }
-  return all
+  return { rows: all, ok: true }
+}
+
+/**
+ * The same rows, shared by everyone opening a page within 30 seconds (#2802).
+ * Each company page read this whole table twice, which spent Builder's ZeroDB
+ * allowance and made task lists come back empty. Only for showing status:
+ * anything that decides whether to write reads fresh. A refused read keeps the
+ * last complete rows and is tried again next time.
+ */
+const SHARED_ROWS_MS = 30_000
+let sharedRows: { at: number; promise: Promise<Row[]> } | null = null
+let lastCompleteRows: Row[] | null = null
+
+function fetchSharedRows(): Promise<Row[]> {
+  if (sharedRows && Date.now() - sharedRows.at < SHARED_ROWS_MS) return sharedRows.promise
+  const entry = { at: Date.now(), promise: Promise.resolve([] as Row[]) }
+  entry.promise = readAllRows()
+    .catch(() => ({ rows: [] as Row[], ok: false }))
+    .then(({ rows, ok }) => {
+      if (ok) {
+        lastCompleteRows = rows
+        return rows
+      }
+      if (sharedRows === entry) sharedRows = null
+      return lastCompleteRows ?? rows
+    })
+  sharedRows = entry
+  return entry.promise
 }
 
 /**
@@ -358,7 +398,7 @@ export interface CompanyRun {
 export async function getLastRun(companyId: string): Promise<CompanyRun | null> {
   if (!configured() || !companyId) return null
   try {
-    const rows = await fetchAllRows()
+    const rows = await fetchSharedRows()
     const runs = rows
       .map((r) => r.row_data as (CompanyRun & { kind?: string }) | undefined)
       .filter((rd): rd is CompanyRun => rd?.kind === 'run' && rd?.companyId === companyId)
@@ -405,11 +445,12 @@ export async function listRecentRuns(companyId: string, limit = 6): Promise<Comp
  * Whether a company is enrolled in the nightly autonomous loop (#55). Used by the
  * Tasks panel to decide if the synthetic "Recurring" task should appear. Returns
  * false on any failure so the backlog degrades to no-recurring-row honestly.
+ * `shared` may be up to 30 seconds old: use it to show status, never to guard a write.
  */
-export async function isEnrolled(companyId: string): Promise<boolean> {
+export async function isEnrolled(companyId: string, { shared = false } = {}): Promise<boolean> {
   if (!configured() || !companyId) return false
   try {
-    const rows = await fetchAllRows()
+    const rows = await (shared ? fetchSharedRows() : fetchAllRows())
     const enrollments = rows
       .map((r) => r.row_data as (LoopEnrollment & { kind?: string }) | undefined)
       .filter((rd): rd is LoopEnrollment => Boolean(rd) && rd!.kind !== 'run')
