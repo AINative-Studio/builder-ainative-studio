@@ -136,9 +136,22 @@ export default function App() {
  *  long enough (2000+ chars) to dodge the length<400 fallback below even
  *  though it contains zero app-specific content, unlike the hardcoded seed
  *  template (which is short and/or marker-tagged and already caught).
+ *
+ *  #2797: also strip a leading/trailing markdown code-fence (with optional
+ *  language tag) BEFORE measuring length — mirroring the fence-stripping
+ *  app/api/preview/[id]/route.ts's STEP 1 already does for rendering, which
+ *  runs *after* this gate. Without it, the exact same mz9KOM/je9g0P content
+ *  above, stored with a language-tagged fence (the common raw-LLM-output
+ *  shape), carries just enough extra characters (e.g. "```typescript"/"```")
+ *  to push the stripped length from 388 to 406 — past the 400 cutoff — so
+ *  the gate let it through and production kept serving it as a "finished"
+ *  app, even though #2735's own regression test (checking only the
+ *  already-fence-free content) passes.
  */
 function stripUniversalBoilerplate(code: string): string {
   return code
+    .replace(/^[\s\n\r]*["'`]{1,10}(?:jsx|javascript|typescript|tsx|ts|js|react)?[\s\n\r]*/i, '')
+    .replace(/[\s\n\r]*["'`]{1,10}[\s\n\r]*$/i, '')
     .replace(/<script\b[^>]*(?:\/>|>[\s\S]*?<\/script>)/g, '')
     .replace(/<a\b[^>]*data-agent-action=["']skip-nav["'][\s\S]*?<\/a>/g, '')
     .replace(/useEffect\(\(\)\s*=>\s*\{\s*fetch\(['"]\/api\/db\/visitors['"][\s\S]*?\},\s*\[\]\)/g, '')
