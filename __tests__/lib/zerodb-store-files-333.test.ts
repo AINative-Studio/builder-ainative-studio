@@ -14,6 +14,8 @@ vi.stubGlobal('fetch', fetchMock)
 
 import { saveGeneration, loadGeneration } from '@/lib/zerodb-store'
 
+process.env.ZERODB_API_KEY = 'test-key' // without one, no request is made (#2806)
+
 function okResponse(payload: unknown = {}) {
   return { ok: true, json: async () => payload, text: async () => '' }
 }

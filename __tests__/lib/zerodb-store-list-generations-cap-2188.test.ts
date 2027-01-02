@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+process.env.ZERODB_API_KEY = 'test-key' // without one, no request is made (#2806)
+
 /**
  * #2188 — listGenerations() is a straight GET `.../rows?limit=N` with no
  * server-side order-by (same endpoint family as loadGeneration's documented

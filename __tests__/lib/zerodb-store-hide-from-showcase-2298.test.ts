@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+process.env.ZERODB_API_KEY = 'test-key' // without one, no request is made (#2806)
+
 /**
  * hideFromShowcase() — used to clean up confirmed-broken companies found
  * during the #2295/#2296/#2297/#2298 (and related) showcase-sweep issues.

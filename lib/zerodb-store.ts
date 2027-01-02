@@ -19,12 +19,20 @@ function getApiKey(): string {
   return process.env.ZERODB_API_KEY || ''
 }
 
+let warnedNoKey = false
+
 async function zerodbRequest(
   method: string,
   path: string,
   body?: any,
   opts: { timeoutMs?: number; retries?: number } = {},
 ): Promise<any> {
+  // Without a key every request is refused, and test runs made thousands (#2806).
+  if (!getApiKey()) {
+    if (!warnedNoKey) console.warn('[ZeroDB] ZERODB_API_KEY is not set, so nothing is read or saved')
+    warnedNoKey = true
+    return null
+  }
   const url = `${ZERODB_API}${path}`
   // ZeroDB list/query responses on the generations table can take 6–19s
   // (large payloads), so default generously. Reads also retry once to absorb
