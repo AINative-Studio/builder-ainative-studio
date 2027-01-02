@@ -222,6 +222,15 @@ export const TRACKED_COMPANIES: TrackedSingleFileCompany[] = [
   // Both recovered — see the 2026-12-31 recheck note above the 5 just above.
   { label: 'fndry', chatId: 'Ne1oNTs-AUYrqrgEi3bHI', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; recovered — healthy as of 2026-12-31 recheck (0/4 reliable-failure markers, 94KB real bundle).' },
   { label: 'vela', chatId: 'y8Nx8L4fBQF-HVHb7XLBX', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; recovered — healthy as of 2026-12-31 recheck (0/4 reliable-failure markers, 92KB real bundle).' },
+  // #2796 — featured showcase entry, found by a fresh-30 random sample
+  // against /api/showcase (2027-01-02). Notable for being one of the few
+  // hits on this repo's *featured* strip (most of this tracked list is
+  // non-featured demo-gallery/seed entries), so it's a live broken example
+  // on a promoted placement, not just in the long tail. Re-verified live
+  // 2027-01-02 11:5x UTC: /api/generation/{chatId}/files still {files:null}
+  // and /api/preview/{chatId}?_r=25 still serves the real terminal
+  // "Preview Unavailable" page, past the route's own MAX_RETRIES=20 cutoff.
+  { label: 'saas-pricing-page', chatId: '4MDi2dImsZkZKUkHQbQmV', issueRef: '#2796', fetchQuery: '_r=25', note: 'Featured entry, ~7 months old (createdAt 2026-06-10) — confirmed-broken 2027-01-02, same terminal-failure class already tracked across #2402/#2600/#2298/#2245/etc.' },
 ]
 
 async function fetchPreviewHtml(chatId: string, fetchQuery?: string): Promise<string> {
