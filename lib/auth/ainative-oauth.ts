@@ -22,9 +22,12 @@ export const AINATIVE_OAUTH = {
   // (app/api/build/subscription/portal/route.ts, which sends this exact
   // session token to core's POST /api/v1/billing/portal) satisfy core's
   // OAuth scope-enforcement check (core#13386) once it's turned on.
-  // Without it, that token could never cover the billing route no matter
-  // what scope existed to request -- this is the fix for that gap.
-  scope: 'openid profile email billing',
+  // `account` covers the other side of that same gate --
+  // oauth_scope_gap_middleware.py treats any non-GET request touching
+  // 2fa/account/gdpr/mfa/password/profile/settings/users/me as needing it.
+  // Without both, our token could never cover those routes no matter what
+  // scope existed to request -- this is the fix for that gap (core#13622).
+  scope: 'openid profile email billing account',
 } as const
 
 /** OAuth client id for the builder — registered in core's oauth_clients. */
