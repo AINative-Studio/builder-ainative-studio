@@ -19,12 +19,32 @@ function getApiKey(): string {
   return process.env.ZERODB_API_KEY || ''
 }
 
+// #2806 — lib/zerodb-store.ts used to send every request with an empty
+// X-API-Key when ZERODB_API_KEY wasn't set, rather than skipping the call.
+// The API logged each of those as a refusal-by-address (~50,500/week on this
+// table alone), burying real problems in noise without this process (or
+// whatever calls it without the key configured) ever finding out its calls
+// were doing nothing. Warn once per process — not once per call, which would
+// just reproduce the same log-spam shape — then skip the network request
+// entirely: it was never going to succeed without a key.
+let loggedMissingKeyOnce = false
+
 async function zerodbRequest(
   method: string,
   path: string,
   body?: any,
   opts: { timeoutMs?: number; retries?: number } = {},
 ): Promise<any> {
+  if (!getApiKey()) {
+    if (!loggedMissingKeyOnce) {
+      loggedMissingKeyOnce = true
+      console.warn(
+        '[ZeroDB] ZERODB_API_KEY is not set — skipping all ZeroDB requests for this process instead of sending them unauthenticated (#2806).',
+      )
+    }
+    return null
+  }
+
   const url = `${ZERODB_API}${path}`
   // ZeroDB list/query responses on the generations table can take 6–19s
   // (large payloads), so default generously. Reads also retry once to absorb

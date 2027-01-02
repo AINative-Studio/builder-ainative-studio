@@ -21,6 +21,10 @@ function errResponse(status: number, text = '') {
 
 beforeEach(() => {
   fetchMock.mockReset()
+  // #2806: zerodbRequest() now skips the network call entirely when no key
+  // is configured, so these tests (which exercise the real call path) need
+  // a key present.
+  process.env.ZERODB_API_KEY = 'test-key'
 })
 
 describe('hideFromShowcase (#2298 showcase cleanup)', () => {
