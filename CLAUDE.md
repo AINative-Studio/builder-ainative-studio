@@ -77,6 +77,21 @@ A run that finds something genuinely new and actionable still files a real
 issue for it, with a normal (non-`process(build): hourly run`-prefixed) title,
 same as any other bug.
 
+**This rule applies just as much to a comment on an existing issue as to a
+new issue.** #2304 ("55-company unbiased sample confirms 0/55 have shipped
+real code via nightly tasks") is a real, legitimately-open issue, so it was
+never caught by the tripwire above — but its comment thread quietly became
+the exact same run-summary log anyway: by 2027-01-01 it had 95 comments,
+several of them the *entire* run's priority-1-through-2e checklist
+("## Hourly run, ... UTC / Starting state: open issues .../ **Priority 1
+(rendering correctness):** ... **Priority 2a/2b:** ... **Priority 2e:** ..."),
+posted hourly regardless of whether any of it was new or specific to #2304's
+own subject (see #2794). A comment on #2304, or on any other single issue
+being used this way, should only ever carry information that's actually
+*about that issue* — a new data point, a status change, a root-cause
+update — never the run's whole per-priority checklist. The run summary
+itself still belongs only in the session transcript and push notification.
+
 ## Do not post an hourly "still broken" comment on an already-diagnosed, human-blocked issue
 
 The same log-spam failure mode from the section above recurred on a single
