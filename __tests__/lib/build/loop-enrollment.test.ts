@@ -1029,3 +1029,89 @@ describe('listRecentRunHealth', () => {
     expect(fn).toHaveBeenCalledTimes(2)
   })
 })
+
+// ---------- shared reads (#2802) ----------
+// Opening one company page read the whole enrollment table twice, which used up
+// the ZeroDB allowance and made task lists come back empty.
+describe('shared enrollment reads', () => {
+  const run = (lastRunAt: string) => ({ row_data: { kind: 'run', companyId: 'co-1', lastRunAt } })
+  const reads = (fn: ReturnType<typeof mockFetch>) =>
+    fn.mock.calls.filter(([, init]) => !init?.method || init.method === 'GET').length
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.resetModules()
+    delete process.env.ZERODB_API_KEY
+    delete process.env.ZERODB_PROJECT_ID
+    delete process.env.AINATIVE_API_URL
+  })
+
+  it('reads the table once for many page loads', async () => {
+    const fn = mockFetch(() => ({ ok: true, body: [makeEnrollmentRow(), run('2026-01-02')] }))
+    const m = await freshConfigured()
+    const all = await Promise.all(
+      Array.from({ length: 6 }, () => Promise.all([m.isEnrolled('co-1', { shared: true }), m.getLastRun('co-1')])),
+    )
+    expect(all.every(([enrolled, last]) => enrolled && last?.lastRunAt === '2026-01-02')).toBe(true)
+    expect(reads(fn)).toBe(1)
+  })
+
+  it('reads again after 30 seconds', async () => {
+    vi.useFakeTimers()
+    const fn = mockFetch(() => ({ ok: true, body: [run('2026-01-02')] }))
+    const m = await freshConfigured()
+    await m.getLastRun('co-1')
+    vi.advanceTimersByTime(29_000)
+    await m.getLastRun('co-1')
+    expect(reads(fn)).toBe(1)
+    vi.advanceTimersByTime(2_000)
+    await m.getLastRun('co-1')
+    expect(reads(fn)).toBe(2)
+  })
+
+  it('always reads fresh when isEnrolled guards a write', async () => {
+    const fn = mockFetch(() => ({ ok: true, body: [makeEnrollmentRow()] }))
+    const m = await freshConfigured()
+    await m.isEnrolled('co-1', { shared: true })
+    await m.isEnrolled('co-1')
+    expect(reads(fn)).toBe(2)
+  })
+
+  it.each([
+    ['enrollCompany', (m: any) => m.enrollCompany({ companyId: 'co-1', companyName: 'Co One', track: 'app' })],
+    ['setLoopEnabled', (m: any) => m.setLoopEnabled('co-1', 'Co One', 'app', false)],
+    ['syncEnrollmentOwnerKey', (m: any) => m.syncEnrollmentOwnerKey('co-1', 'new-owner')],
+    ['syncEnrollmentTrack', (m: any) => m.syncEnrollmentTrack('co-1', 'company')],
+    ['recordRun', (m: any) => m.recordRun('co-1', 't', 'completed')],
+  ])('shows a change made by %s straight away', async (_name, write) => {
+    const fn = mockFetch(() => ({ ok: true, body: [makeEnrollmentRow()] }))
+    const m = await freshConfigured()
+    await m.isEnrolled('co-1', { shared: true })
+    await write(m)
+    const before = reads(fn)
+    await m.isEnrolled('co-1', { shared: true })
+    expect(reads(fn)).toBe(before + 1)
+  })
+
+  it('keeps the last good answer when a read is refused, and tries again next time', async () => {
+    vi.useFakeTimers()
+    let refused = false
+    const fn = mockFetch(() => (refused ? { ok: false, status: 429 } : { ok: true, body: [makeEnrollmentRow()] }))
+    const m = await freshConfigured()
+    await m.isEnrolled('co-1', { shared: true })
+    refused = true
+    vi.advanceTimersByTime(31_000)
+    expect(await m.isEnrolled('co-1', { shared: true })).toBe(true)
+    await m.isEnrolled('co-1', { shared: true })
+    expect(reads(fn)).toBe(3)
+  })
+
+  it('does not remember a first read that was refused', async () => {
+    let refused = true
+    mockFetch(() => (refused ? { ok: false, status: 429 } : { ok: true, body: [makeEnrollmentRow()] }))
+    const m = await freshConfigured()
+    expect(await m.isEnrolled('co-1', { shared: true })).toBe(false)
+    refused = false
+    expect(await m.isEnrolled('co-1', { shared: true })).toBe(true)
+  })
+})
