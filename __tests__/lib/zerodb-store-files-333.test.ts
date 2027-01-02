@@ -34,6 +34,10 @@ const baseGen = {
 
 beforeEach(() => {
   fetchMock.mockReset()
+  // #2806: zerodbRequest() now skips the network call entirely when no key
+  // is configured, so these tests (which exercise the real call path) need
+  // a key present.
+  process.env.ZERODB_API_KEY = 'test-key'
   fetchMock.mockResolvedValue(okResponse({}))
 })
 
