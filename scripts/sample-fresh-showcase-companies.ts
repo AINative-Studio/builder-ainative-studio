@@ -21,6 +21,25 @@
  * Read-only: only ever issues GET requests against public endpoints. Never
  * mutates ZeroDB, the backlog, or Gitea, and never regenerates anything.
  *
+ * #2790: the 11 hardcoded `SEED_SHOWCASE` entries (e.g. `analytics-dashboard`,
+ * `ecommerce-product-page`, `weather-dashboard`) carry a legacy `chatId` that
+ * has never resolved to a real generation — `/api/generation/{chatId}/files`
+ * 404s and `/api/preview/{chatId}` permanently serves the terminal failure
+ * page for all 11, by design, not as a regression (confirmed in
+ * `app/showcase/page.tsx`'s own doc comment on `getShowcaseCardHref`, and
+ * live-reconfirmed on #2743/#2765). The REAL visitor-facing gallery card for
+ * every seed entry links to `/showcase/{slug}` instead, which embeds a
+ * static, build-time pre-rendered `public/showcase-previews/{slug}.html` —
+ * a visitor never reaches the dead `/preview/{chatId}` route at all. A run
+ * of this script before this fix (2027-01-01) misreported 3 of the 11 seed
+ * entries as "CONFIRMED BROKEN (single-file)" purely from that dead legacy
+ * route, even though `/showcase/{slug}` for all 3 served 200 with real
+ * content seconds later. Seed entries are now checked against their real
+ * `/showcase/{slug}` path instead and reported separately from
+ * `confirmedBroken`, so they can't inflate that count or trigger a
+ * needless new-issue filing for an already-understood, non-bug routing
+ * quirk.
+ *
  * Usage:
  *   npx tsx scripts/sample-fresh-showcase-companies.ts [--count N] [--seed S]
  *   BUILDER_BASE_URL=http://localhost:3000 npx tsx scripts/sample-fresh-showcase-companies.ts --count 40
@@ -28,11 +47,14 @@
 
 export {}
 
+import { SEED_SHOWCASE } from '../lib/showcase-data'
 import {
   classifyFreshSampleCompany,
   shouldEscalateInconclusiveRetry,
   shouldReverifyConfirmedBrokenSingleFile,
 } from '../lib/build/fresh-sample-classifier'
+
+const SEED_SHOWCASE_SLUGS = new Set(SEED_SHOWCASE.map((e) => e.slug))
 
 // Matches app/api/preview/[id]/route.ts's MAX_RETRIES=20 cutoff, safely past it.
 const RETRY_EXHAUSTED_QUERY_PARAM = 25
@@ -149,6 +171,25 @@ async function fetchPreviewHtml(chatId: string, forceRetryExhausted = false): Pr
   }
 }
 
+/**
+ * Checks the REAL visitor-facing path for a `SEED_SHOWCASE` entry —
+ * `/showcase/{slug}`, which embeds a static pre-rendered HTML file, never
+ * the entry's dead legacy `chatId` — and reports whether a visitor clicking
+ * that gallery card actually sees real content. See the #2790 module doc
+ * comment above.
+ */
+async function checkSeedShowcasePage(slug: string): Promise<{ ok: boolean; status: number; size: number }> {
+  try {
+    const res = await fetch(`${BASE_URL}/showcase/${slug}`, {
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    })
+    const body = await res.text()
+    return { ok: res.ok && body.length > 500, status: res.status, size: body.length }
+  } catch {
+    return { ok: false, status: 0, size: 0 }
+  }
+}
+
 async function main() {
   const { count, seed } = parseArgs(process.argv.slice(2))
   const rand = mulberry32(seed)
@@ -166,9 +207,29 @@ async function main() {
   let likelyHealthySingleFile = 0
   let inconclusive = 0
   let errored = 0
+  let seedOk = 0
+  let seedBroken = 0
 
   for (const entry of picked) {
     const prefix = `  ${entry.slug} (${entry.chatId}):`
+
+    if (SEED_SHOWCASE_SLUGS.has(entry.slug)) {
+      // Seed entry — the dead legacy chatId is expected (see the #2790
+      // module doc comment); check the real visitor-facing /showcase/{slug}
+      // path instead of /preview/{chatId}.
+      const seedPage = await checkSeedShowcasePage(entry.slug)
+      if (seedPage.ok) {
+        seedOk++
+        console.log(`${prefix} SEED entry, real /showcase/${entry.slug} page OK (HTTP ${seedPage.status}, ${seedPage.size}B)`)
+      } else {
+        seedBroken++
+        console.log(
+          `${prefix} SEED entry, real /showcase/${entry.slug} page BROKEN (HTTP ${seedPage.status}, ${seedPage.size}B) — this IS founder/visitor-facing, unlike the known-dead legacy chatId`,
+        )
+      }
+      continue
+    }
+
     try {
       const { present, files } = await fetchGenerationFiles(entry.chatId)
       // Only fetch the preview page when it's actually needed — i.e. when
@@ -248,13 +309,20 @@ async function main() {
   console.log(
     `[sample-fresh-showcase-companies] summary: clean=${clean} selfHealed=${selfHealed} ` +
       `confirmedBroken=${confirmedBroken} likelyHealthySingleFile=${likelyHealthySingleFile} ` +
-      `inconclusive=${inconclusive} errored=${errored} total=${total}`,
+      `inconclusive=${inconclusive} errored=${errored} seedOk=${seedOk} seedBroken=${seedBroken} total=${total}`,
   )
   if (confirmedBroken > 0) {
     console.log(
       `[sample-fresh-showcase-companies] ${confirmedBroken} confirmed-broken company(ies) this run — ` +
         `cross-check against existing issues (gh api --paginate 'issues?state=all' + exact-string grep, ` +
         `per #2330's own note that GitHub's fuzzy search gives false-positive dedup matches) before filing new ones.`,
+    )
+  }
+  if (seedBroken > 0) {
+    console.log(
+      `[sample-fresh-showcase-companies] ${seedBroken} SEED_SHOWCASE entry(ies) have a BROKEN real /showcase/{slug} ` +
+        `page this run — this is genuinely founder/visitor-facing (unlike the known-dead legacy chatId) and worth ` +
+        `investigating/filing if reproducible.`,
     )
   }
 }
