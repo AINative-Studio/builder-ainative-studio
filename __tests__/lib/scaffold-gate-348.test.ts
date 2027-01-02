@@ -252,4 +252,34 @@ export default function App() {
 }`
     expect(isScaffoldApp(realAppWithBoilerplate)).toBe(false)
   })
+
+  // #2797: the gate above is only ever called on the RAW ZeroDB-stored
+  // `generatedCode` (app/api/preview/[id]/route.ts:295, lib/build/
+  // ready-gate.ts:155) — BEFORE that route's own STEP 1 strips a markdown
+  // code fence for rendering. A fence-wrapped copy of the exact same #2735
+  // fixture above (the common raw-LLM-output shape) carries just enough
+  // extra characters to push the stripped length from 388 past the 400
+  // cutoff, so #2735's fix — while correct for the bare content its own
+  // test checks — still let these two companies' live preview stay stuck
+  // on the placeholder in production. Confirmed live 2027-01-02 on both
+  // mz9KOMxkHVwN7xszTV3pC and je9g0Pbnge8SW2isBkYZS via cache-busted curl.
+  it('flags the #2735 fixture even wrapped in an untagged markdown fence (#2797)', () => {
+    const fenced = '```\n' + MODEL_GENERATED_PLACEHOLDER_WRAPPED_IN_AX_BOILERPLATE + '\n```'
+    expect(isScaffoldApp(fenced)).toBe(true)
+  })
+
+  it('flags the #2735 fixture wrapped in a language-tagged markdown fence (#2797)', () => {
+    const fenced = '```typescript\n' + MODEL_GENERATED_PLACEHOLDER_WRAPPED_IN_AX_BOILERPLATE + '\n```'
+    expect(isScaffoldApp(fenced)).toBe(true)
+  })
+
+  it('flags the second company\'s #2735 fixture wrapped in a language-tagged markdown fence (#2797)', () => {
+    const fenced = '```tsx\n' + SECOND_COMPANY_MODEL_GENERATED_PLACEHOLDER + '\n```'
+    expect(isScaffoldApp(fenced)).toBe(true)
+  })
+
+  it('does NOT flag a real app wrapped in a markdown fence (#2797 false-positive guard)', () => {
+    const fenced = '```tsx\n' + REAL_APP + '\n```'
+    expect(isScaffoldApp(fenced)).toBe(false)
+  })
 })
