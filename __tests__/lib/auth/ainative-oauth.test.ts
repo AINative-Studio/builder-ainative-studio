@@ -122,9 +122,10 @@ describe('#1201 lib/auth/ainative-oauth', () => {
       expect(url.searchParams.get('redirect_uri')).toBe(
         'https://builder.ainative.studio/api/auth/ainative/callback'
       )
-      // core#13386/#13622: billing is requested so the billing-portal call
-      // satisfies core's OAuth scope-enforcement check once it's enabled.
-      expect(url.searchParams.get('scope')).toBe('openid profile email billing')
+      // core#13386/#13622: billing+account are requested so the billing-portal
+      // call and account-ish routes satisfy core's OAuth scope-enforcement
+      // check once it's enabled (#2799 follow-up to #2763's billing-only fix).
+      expect(url.searchParams.get('scope')).toBe('openid profile email billing account')
       expect(url.searchParams.get('state')).toBe('state-xyz')
       expect(url.searchParams.get('code_challenge')).toBe('challenge-abc')
       expect(url.searchParams.get('code_challenge_method')).toBe('S256')
