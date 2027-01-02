@@ -378,21 +378,37 @@ export async function runObedienceBackfillSweep(
  *
  * This sweep closes that gap by walking the SAME `listGenerations()` rows
  * and the SAME eligibility/slug-synthesis `/showcase` uses, skipping any row
- * whose synthesized slug already resolves to a real registry entry (that
- * one is the OTHER sweep's job — never double-file for it here), and running
- * the same `checkObedience()` + per-reason `createTask()` pipeline as above.
+ * whose synthesized slug already resolves to a real registry entry THAT THE
+ * REGISTRY SWEEP'S OWN BATCH WILL ACTUALLY REACH (never double-file for it
+ * here), and running the same `checkObedience()` + per-reason `createTask()`
+ * pipeline as above.
  *
- * SCOPE KEY: there is no `app` row and no `ownerEmail` for an unregistered
- * generation, so this always scopes as `chatScopeKey('guest:anon', slug)` —
- * the same anonymous-session convention `deriveOwnerKey()`
- * (lib/build/chat-store.ts) falls back to for a guest with no stable id.
+ * #2760-class fix: the registry sweep above is scoped to `listEnrolled()`
+ * ("Hire the swarm"), a separate action from registration — so a registered,
+ * verified, publicly-live company that was never enrolled used to be
+ * invisible to BOTH sweeps forever (this one deferred to the registry sweep
+ * for every registered entry regardless; the registry sweep's own batch
+ * never included it). Confirmed live: ridgeline/groundwork/lumeo/shiphive
+ * and others, registered months ago, zero backlog tasks ever, despite daily
+ * sweeps since #2741/#2742. Callers that pass `enrolledSlugs` (nightly-loop
+ * does, with the full `listEnrolled()` set) make this sweep defer only for
+ * companies that set actually covers, and pick up every other registered
+ * company itself. Omitting it (e.g. the standalone `--showcase` script run
+ * by hand) keeps the old, more conservative default of deferring for every
+ * registered entry, since a bare script run has no enrolled-set context to
+ * tell a covered company apart from an uncovered one.
  *
- * GITEA ISSUE: there is no `app.gitOrg` either — `openIssueForNewTask()`
- * already treats an absent `gitOrg` as "not git-provisioned yet" and
- * no-ops (same as the registry sweep's own un-provisioned-company case), so
- * no new fallback logic is needed; the task is still filed and visible on
- * the founder's Tasks panel once/if the generation is ever claimed and
- * provisioned.
+ * SCOPE KEY / GITEA ISSUE: a genuinely unregistered generation has no `app`
+ * row, so this scopes as `chatScopeKey('guest:anon', slug)` — the same
+ * anonymous-session convention `deriveOwnerKey()` (lib/build/chat-store.ts)
+ * falls back to for a guest with no stable id — and passes no `gitOrg` to
+ * `openIssueForNewTask()`, which already treats an absent `gitOrg` as "not
+ * git-provisioned yet" and no-ops, same as the registry sweep's own
+ * un-provisioned-company case; the task is still filed and visible on the
+ * founder's Tasks panel once/if the generation is ever claimed and
+ * provisioned. A registered-but-unenrolled company (the #2760-class case
+ * above) DOES have a real `app.ownerEmail`/`app.gitOrg` though, so this
+ * scopes and routes it exactly like the registry sweep would have.
  *
  * SAFETY — same posture as the sweep above: dry-run by default, idempotent
  * per reason (never double-files a gap that's already tracked), capped
@@ -405,11 +421,19 @@ export async function runObedienceBackfillSweep(
  * the difference from its own inputs alone.
  */
 export async function runShowcaseObedienceBackfillSweep(
-  opts: { dryRun?: boolean; onlySlugs?: string[] } = {},
+  opts: { dryRun?: boolean; onlySlugs?: string[]; enrolledSlugs?: Set<string> } = {},
 ): Promise<ObedienceBackfillSweepResult> {
   const dryRun = opts.dryRun !== false
   const only = (opts.onlySlugs || []).map((s) => (s || '').trim()).filter(Boolean)
   const onlySet = only.length ? new Set(only) : null
+  // When the caller tells us which companies the REGISTRY sweep's own batch
+  // actually reaches this run (nightly-loop scopes that sweep to
+  // `listEnrolled()`, not the full registry — see route.ts), only defer to
+  // it for companies it will actually cover. Omitted (e.g. the standalone
+  // `--showcase` script run) keeps the old, safer default of deferring to
+  // it for every registered company, since nothing here can otherwise tell
+  // a covered company apart from an uncovered one.
+  const enrolledSlugs = opts.enrolledSlugs ?? null
 
   const empty = (registryOk: boolean): ObedienceBackfillSweepResult => ({
     ok: true,
@@ -465,10 +489,18 @@ export async function runShowcaseObedienceBackfillSweep(
     const slug = `${generateSlug(title)}-${chatId.slice(0, 6)}`
     if (onlySet && !onlySet.has(slug)) continue
 
-    // Skip anything that already resolves to a real registry entry — that
+    // Skip anything that already resolves to a real registry entry AND that
+    // the registry sweep's own batch will actually reach this run — that
     // company is the OTHER sweep's job (runObedienceBackfillSweep above);
     // double-checking it here would risk filing a duplicate task under a
     // DIFFERENT scope key (guest:anon vs. the company's real ownerEmail).
+    // A registered company that is NOT enrolled in the nightly loop is
+    // invisible to that other sweep (it's scoped to `listEnrolled()`, not
+    // the full registry — see route.ts), so it must stay in scope here, or
+    // no recurring sweep ever reaches it at all (the #2760 "never detected
+    // at all" pattern — confirmed live on ridgeline/groundwork/lumeo, etc.,
+    // all registered, verified, publicly live companies with zero backlog
+    // tasks despite months of daily sweeps).
     const { entry, verified } = await resolveAppVerified(slug).catch(() => ({ entry: null, verified: false }))
     if (!verified) {
       // Could not confirm either way — fail closed (never silently treat an
@@ -476,7 +508,7 @@ export async function runShowcaseObedienceBackfillSweep(
       record({ slug, disposition: 'no_code', reason: 'could not verify registry status' })
       continue
     }
-    if (entry) continue
+    if (entry && (!enrolledSlugs || enrolledSlugs.has(slug))) continue
 
     let gen: Awaited<ReturnType<typeof loadGeneration>>
     try {
@@ -508,7 +540,11 @@ export async function runShowcaseObedienceBackfillSweep(
       continue
     }
 
-    const scopeKey = chatScopeKey('guest:anon', slug)
+    // A registered-but-unenrolled company (entry present, reached here only
+    // because enrolledSlugs excludes it) has a real owner/gitOrg — route the
+    // task there, same as the registry sweep does, instead of the 'guest:anon'
+    // scope a genuinely unregistered generation falls back to.
+    const scopeKey = chatScopeKey(entry?.ownerEmail || 'guest:anon', slug)
     const existing = await listTasksForCompany(slug)
     const filedThisPass = new Set<string>()
     let anyFiled = false
@@ -542,8 +578,11 @@ export async function runShowcaseObedienceBackfillSweep(
       // No app-registry row ⇒ no gitOrg ⇒ this no-ops exactly like a
       // not-yet-git-provisioned registered company (openIssueForNewTask's
       // own documented behavior) — the task is still filed and will get a
-      // real Gitea issue later if/when this generation is ever claimed.
-      void openIssueForNewTask(scopeKey, undefined, slug, task)
+      // real Gitea issue later if/when this generation is ever claimed. When
+      // `entry` IS present (registered-but-unenrolled case above), pass its
+      // real gitOrg so the issue lands on the founder's actual repo now,
+      // same as the registry sweep does.
+      void openIssueForNewTask(scopeKey, entry?.gitOrg, slug, task)
 
       tasksFiled++
       anyFiled = true
