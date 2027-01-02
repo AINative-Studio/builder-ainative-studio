@@ -222,6 +222,65 @@ export const TRACKED_COMPANIES: TrackedSingleFileCompany[] = [
   // Both recovered — see the 2026-12-31 recheck note above the 5 just above.
   { label: 'fndry', chatId: 'Ne1oNTs-AUYrqrgEi3bHI', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; recovered — healthy as of 2026-12-31 recheck (0/4 reliable-failure markers, 94KB real bundle).' },
   { label: 'vela', chatId: 'y8Nx8L4fBQF-HVHb7XLBX', issueRef: '#2743', fetchQuery: '_r=25', note: 'Confirmed broken 2026-12-27; recovered — healthy as of 2026-12-31 recheck (0/4 reliable-failure markers, 92KB real bundle).' },
+  // Added from the overnight render-integrity loop's 2026-12-28 full-diff
+  // sweep (#2765) — diffed every `hasCode:true` chatId on the live showcase
+  // against this list (not a random sample like the 2026-12-27 batch above),
+  // found 50 more confirmed-broken via the same real checkSingleFilePreviewHealth()
+  // detector at `?_r=25`. See #2765 for the full methodology and why these
+  // are distinct from #2743's 11 SEED_SHOWCASE entries (those route to a
+  // static-HTML fallback and aren't currently visitor-facing-broken; these
+  // 50 are real ZeroDB-backed dynamic cards whose gallery links go straight
+  // to the broken /preview/{chatId} route).
+  { label: 'voltra-xtUDlI', chatId: 'xtUDlIIMSoFHvrdnrRx3V', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'shiphive-vKCPmI', chatId: 'vKCPmIvO9Ev8HsZGZ_M65', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'aerosol-TBPoql', chatId: 'TBPoqlfc5nOU71UuyF_BH', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'a-personalized-financial-coaching-platform-that-analyzes-users-TN-6kb', chatId: 'TN-6kbXrKPGCaZYCLEjLv', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'vesto-J9TJl_', chatId: 'J9TJl_43MJcaqjcd3ynro', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'connects-volunteer-firefighters-to-real-stations-r5UPoL', chatId: 'r5UPoLcte8qENoDcHsVmU', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'flashpoint-gbZ0lS', chatId: 'gbZ0lSR4zW9LKfe7Yn6zn', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'a-personalized-ai-career-coach-that-crafts-tailored-eygeSq', chatId: 'eygeSq95XRTDRG4PGtG9v', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'pathfnd-Jjec0Q', chatId: 'Jjec0Qyd-wD7jPAzPo58A', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'a-community-of-marketers-focused-on-agent-led-vA8NFX', chatId: 'vA8NFX4YMxZRfoANXohG_', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'agentive-tjPOo-', chatId: 'tjPOo-WMhhJk9VfsUOBLM', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'verify803prod-1790040733468-4fPp0B', chatId: '4fPp0BJmkT2TF9emp0G95', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28. Internal test fixture leaked into public showcase.' },
+  { label: 'build-an-app-to-allowing-autistic-teenagers-that-_CdeCH', chatId: '_CdeCH8SLw7Sceo13JklI', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'a-personalized-career-coaching-platform-that-uses-ai-driven-vl5hWU', chatId: 'vl5hWUasvZm-DRdjJ59_h', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'verify761-1789585227666-uSNLDq', chatId: 'uSNLDq74VZP7aoPh_9IG7', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28. Internal test fixture leaked into public showcase.' },
+  { label: 'an-online-store-selling-handmade-candles-with-a-mD_KwW', chatId: 'mD_KwWCu9Stk8fKDc7wE8', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'issue761-verify-1789436972572-xP4gSl', chatId: 'xP4gSl7pYmC1oawPitfAY', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28. Internal test fixture leaked into public showcase.' },
+  { label: 'cody-final-verify-760b-H-nxsb', chatId: 'H-nxsbbnlNsNn4wxyz36o', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28. Internal test fixture leaked into public showcase.' },
+  { label: 'cody-final-verify-760-NJ4zcG', chatId: 'NJ4zcGaRdfJRGm98hZ_aH', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28. Internal test fixture leaked into public showcase.' },
+  { label: 'cody-verify-760-eK4g-3', chatId: 'eK4g-36kREiUxize7cE2h', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28. Internal test fixture leaked into public showcase.' },
+  { label: 'a-knowledge-marketplace-that-connects-subject-matter-experts-with-IfkCkm', chatId: 'IfkCkmRPhPbvsAqHr_kgz', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'lumeo-iSSLgT', chatId: 'iSSLgT1JdEpOhAwn7fEF4', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'a-subscription-box-service-for-artisanal-coffee-beans-T1NBhg', chatId: 'T1NBhgAodhKYh89O6reQt', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'beanfolk-yBE6T8', chatId: 'yBE6T886nESfkf08ssVr0', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'a-real-time-inventory-sync-tool-for-small-trucking-HV2OHZ', chatId: 'HV2OHZUo5PvRxR7JRunCE', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'freightpulse-4mErNK', chatId: '4mErNKJ7N72Rk1IRBXRqF', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'clearpath-80wUlh', chatId: '80wUlh6S_F_Sux8jyO_SN', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'coppice-uRm8YP', chatId: 'uRm8YPO4XMHwwSFn_osdo', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'eave-DUup9v', chatId: 'DUup9vUy9KgvyW4QNWPYJ', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'overhang-gdM8nt', chatId: 'gdM8ntiIVSsiV1aLCkBqO', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'a-b2b-sales-crm-for-roofing-contractors-run-LnqV6W', chatId: 'LnqV6Wv2mMzWFaoP1rHt_', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'shingle-8WyDkX', chatId: '8WyDkXH-MZQvq2wLci62l', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'capstone-VU8M0n', chatId: 'VU8M0nLOyggxX_7rdIRX5', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'ridgeline-ZqFUm2', chatId: 'ZqFUm2TFMK5ZdnNInXvaV', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'ridgeline-jYe6vQ', chatId: 'jYe6vQDoRynIAaQyWD144', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'ridgeline-NUJMX0', chatId: 'NUJMX0YOZ9G82KD3RnxHk', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'ridgeline-FTIDzm', chatId: 'FTIDzmD_pCC3VZNLslUqJ', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'a-b2b-sales-crm-for-roofing-contractors-f4k20l', chatId: 'f4k20l6jcFZLBuIf8HpKT', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'ridgeline-ARMu-y', chatId: 'ARMu-yuTbwLizUYga1lB_', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'a-b2b-sales-crm-for-roofing-contractors-called-pipefo', chatId: 'pipeforge-1789280395', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'simple-pricing-card-component-with-a-blue-button-persis', chatId: 'persist-verify-1789276342', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28. Internal test fixture leaked into public showcase.' },
+  { label: 'mendr-5SrUAr', chatId: '5SrUArIdHJkFb_bII7Cvd', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'a-sales-crm-for-a-boutique-consulting-firm-rS8TBd', chatId: 'rS8TBdTvrBJYLEkmHOuPB', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'a-personal-budgeting-app-that-tracks-expenses-by-8xhhYp', chatId: '8xhhYptcD90sj8u25piIp', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'triage-xt37OK', chatId: 'xt37OK4cqE3GAKqLMLn0a', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'a-simple-note-taking-app-where-users-create-edit-CNdjYp', chatId: 'CNdjYpqEBdf3DmHIufbX9', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'a-sales-crm-that-tracks-deals-through-a-Q5-ozF', chatId: 'Q5-ozFDETtSmxR9_Rof7e', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'ember-box-SNykLT', chatId: 'SNykLTAuSbUIb1fEMQxNz', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'a-field-service-management-platform-that-automates-job-WpyFu_', chatId: 'WpyFu_-dMZ6s8SVdMfSxR', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
+  { label: 'dispatch-pjB5gM', chatId: 'pjB5gMxCNJ-2XqyZa7l5l', issueRef: '#2765', fetchQuery: '_r=25', note: 'New confirmation 2026-12-28.' },
 ]
 
 async function fetchPreviewHtml(chatId: string, fetchQuery?: string): Promise<string> {
