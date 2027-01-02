@@ -1325,6 +1325,60 @@ describe('listTasksForCompanyWithStatus — corroborates a well-formed-but-empty
   })
 })
 
+// Live-confirmed this run (#2787): a company with a real, 34-task backlog
+// (a-b2b-sales-crm-for-roofing-contractors-run-49AttP) returned 0 tasks on
+// 4/6 live calls, each in well under a second — too fast to have run the
+// full retry chain the describe block above covers. Root cause: when
+// fetchTaskRowsPaged THROWS (its own /query retries exhausted on a transient
+// 401/429/500, a different failure shape than a well-formed-but-empty body),
+// the catch block used to fall back to fallbackScanForCompany() — a SINGLE
+// attempt — instead of the RETRIED fallbackScanForCompanyWithRetry() the
+// non-throwing empty-result path above already uses. A single corroboration
+// attempt landing on the same transient-empty window (the exact failure mode
+// #2762 already proved happens) produced a fast, well-formed, wrong `{tasks:
+// [], failed: false}` — indistinguishable from a real empty backlog.
+describe('listTasksForCompanyWithStatus — retries the fallback scan after a THROWN /query failure too (#2787 follow-up)', () => {
+  beforeEach(() => { process.env.ZERODB_API_KEY = 'k' })
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+  it('recovers the real tasks when /query throws on every attempt but the fallback /rows scan is only transiently empty', async () => {
+    let fallbackCalls = 0
+    const fn = vi.fn(async (url: string) => {
+      if (String(url).includes('/rows?limit=')) {
+        fallbackCalls++
+        if (fallbackCalls === 1) return { ok: true, status: 200, json: async () => ({ data: [] }) }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ data: [{ row_data: { id: 'a', title: 'real task', scope_key: 'founder@x.com::acme' } }] }),
+        }
+      }
+      // Every /query attempt (the first page + its own internal retry) throws.
+      throw new Error('query endpoint down')
+    })
+    vi.stubGlobal('fetch', fn)
+    const result = await listTasksForCompanyWithStatus('acme')
+    expect(result.failed).toBe(false)
+    expect(result.tasks.map((t) => t.id)).toEqual(['a'])
+    // Proves the fallback was retried, not given up on after one empty attempt.
+    expect(fallbackCalls).toBeGreaterThan(1)
+  })
+
+  it('still reports failed: true once /query throws AND every fallback /rows retry also throws (genuine total failure, unchanged)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('boom') }))
+    expect(await listTasksForCompanyWithStatus('acme')).toEqual({ tasks: [], failed: true })
+  })
+
+  it('still reports a genuinely empty backlog (failed: false) once /query throws and every fallback /rows retry also comes back well-formed-empty', async () => {
+    const fn = vi.fn(async (url: string) => {
+      if (String(url).includes('/rows?limit=')) return { ok: true, status: 200, json: async () => ({ data: [] }) }
+      throw new Error('query endpoint down')
+    })
+    vi.stubGlobal('fetch', fn)
+    expect(await listTasksForCompanyWithStatus('acme')).toEqual({ tasks: [], failed: false })
+  })
+})
+
 describe('listTasksForCompany (#1086), continued', () => {
   beforeEach(() => { process.env.ZERODB_API_KEY = 'k' })
   afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
@@ -1368,9 +1422,13 @@ describe('listTasksForCompany (#1086), continued', () => {
     const fn = mockFetch(() => ({ ok: false, status: 500 }))
     expect(await listTasksForCompany('acme')).toEqual([])
     // #2240 follow-up: a persistent non-ok status must now fall through to
-    // the fallback scan too (2 query attempts + 2 fallback attempts),
-    // instead of silently reporting "zero tasks" after the query alone.
-    expect(fn).toHaveBeenCalledTimes(4)
+    // the fallback scan too. #2787 follow-up: that fallback is now RETRIED
+    // (fallbackScanForCompanyWithRetry, 1 + 2 attempts) instead of tried
+    // once, closing the asymmetry with the non-throwing empty-result path's
+    // own retried fallback — so the call count is now 2 (query, each
+    // zerodbRequest call internally retrying once on the 500) + 6 (3
+    // fallback attempts x 2 calls each) = 8, not the old single-attempt 4.
+    expect(fn).toHaveBeenCalledTimes(8)
   })
 
   it('falls back to the single-page scan when the /query call returns a non-ok status without throwing (#2240)', async () => {
